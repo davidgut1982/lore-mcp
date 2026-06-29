@@ -265,7 +265,8 @@ def kb_add(
     description=(
         "Search knowledge base. Lexical FTS5 (or LIKE fallback) by default; "
         "set semantic=true / hybrid=true / search_mode=hybrid to use vector "
-        "embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true)."
+        "embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true). "
+        "Results are re-ranked by a cross-encoder (LORE_RERANKER_ENABLED=true)."
     )
 )
 def kb_search(
@@ -282,22 +283,29 @@ def kb_search(
     min_trust_score: float | None = None,
     min_score: float | None = None,
 ) -> str:
-    return _json(
-        _srv.handle_kb_search(
-            query=query,
-            topic=topic,
-            top_k=top_k,
-            semantic=semantic,
-            hybrid=hybrid,
-            search_mode=search_mode,
-            session_id=session_id,
-            parent_query_id=parent_query_id,
-            required_requery=required_requery,
-            caller_agent=caller_agent,
-            min_trust_score=min_trust_score,
-            min_score=min_score,
-        )
+    from lore import reranker as _reranker
+
+    result = _srv.handle_kb_search(
+        query=query,
+        topic=topic,
+        top_k=top_k,
+        semantic=semantic,
+        hybrid=hybrid,
+        search_mode=search_mode,
+        session_id=session_id,
+        parent_query_id=parent_query_id,
+        required_requery=required_requery,
+        caller_agent=caller_agent,
+        min_trust_score=min_trust_score,
+        min_score=min_score,
     )
+    # Apply cross-encoder reranking after initial retrieval.
+    # Graceful fallback: if reranker is unreachable, original order is preserved.
+    if result.get("ok") and result.get("data", {}).get("results"):
+        data = result["data"]
+        data["results"] = _reranker.rerank_results(query, data["results"])
+        data["count"] = len(data["results"])
+    return _json(result)
 
 
 @mcp.tool(description="Get full KB entry by ID")
