@@ -366,6 +366,21 @@ works out of the box.
 
 ---
 
+## Optional: Cross-Encoder Reranker
+
+`kb_search` supports an optional cross-encoder reranker for improved result relevance.
+It is **disabled by default** — no service dependency on a fresh install.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LORE_RERANKER_ENABLED` | `false` | Set to `true` to enable reranking |
+| `LORE_RERANKER_URL` | `http://192.168.1.37:8109` | URL of the reranker service |
+
+See [docs/reranker.md](docs/reranker.md) for full details including the service API,
+graceful fallback behaviour, and Docker Compose location.
+
+---
+
 ## Hermes Memory Provider
 
 A Hermes agent memory provider plugin that backs conversation memory with Lore is available as a separate package:

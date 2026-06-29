@@ -6,7 +6,7 @@ to re-score kb_search candidates with a cross-encoder model (ms-marco-MiniLM-L-6
 Design contract:
 - Never raises: any error falls back to original order, logging a warning.
 - 5-second timeout: a slow reranker must not block search.
-- Opt-out: set LORE_RERANKER_ENABLED=false to disable without code changes.
+- Opt-in: set LORE_RERANKER_ENABLED=true to enable; disabled by default.
 - URL override: set LORE_RERANKER_URL to point at a different endpoint.
 """
 
@@ -27,8 +27,8 @@ _MAX_PASSAGE_CHARS = 2000
 
 
 def enabled() -> bool:
-    """Return True unless LORE_RERANKER_ENABLED=false is explicitly set."""
-    return os.getenv("LORE_RERANKER_ENABLED", "true").strip().lower() != "false"
+    """Return True only when LORE_RERANKER_ENABLED=true is explicitly set."""
+    return os.getenv("LORE_RERANKER_ENABLED", "false").strip().lower() == "true"
 
 
 def _url() -> str:

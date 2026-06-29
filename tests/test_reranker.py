@@ -58,19 +58,19 @@ def test_passage_text_handles_missing_fields():
 # ---------------------------------------------------------------------------
 
 
-def test_enabled_default_is_true(monkeypatch):
+def test_enabled_default_is_false(monkeypatch):
     monkeypatch.delenv("LORE_RERANKER_ENABLED", raising=False)
+    assert rr.enabled() is False
+
+
+def test_enabled_true_when_opt_in(monkeypatch):
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
     assert rr.enabled() is True
 
 
-def test_enabled_false_when_disabled(monkeypatch):
-    monkeypatch.setenv("LORE_RERANKER_ENABLED", "false")
-    assert rr.enabled() is False
-
-
 def test_enabled_case_insensitive(monkeypatch):
-    monkeypatch.setenv("LORE_RERANKER_ENABLED", "FALSE")
-    assert rr.enabled() is False
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "TRUE")
+    assert rr.enabled() is True
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +132,7 @@ def test_rerank_reorders_by_score(monkeypatch):
     results = _make_results("A", "B", "C")
     # Reranker says C (index 2) is best, then A (index 0), then B (index 1)
     _patch_client(monkeypatch, _mock_transport([2, 0, 1], [-5.0, -8.0, -11.0]))
-    monkeypatch.delenv("LORE_RERANKER_ENABLED", raising=False)
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
 
     reranked = rr.rerank_results("query", results)
     assert [r["title"] for r in reranked] == ["C", "A", "B"]
@@ -145,7 +145,7 @@ def test_rerank_preserves_all_result_fields(monkeypatch):
         {"kb_id": "kb_1", "title": "Beta", "content": "other", "trust_score": 0.7},
     ]
     _patch_client(monkeypatch, _mock_transport([1, 0], [-3.0, -9.0]))
-    monkeypatch.delenv("LORE_RERANKER_ENABLED", raising=False)
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
 
     reranked = rr.rerank_results("q", results)
     assert reranked[0]["kb_id"] == "kb_1"
@@ -165,7 +165,7 @@ def test_rerank_fallback_on_network_error(monkeypatch):
         raise httpx.ConnectError("refused")
 
     _patch_client(monkeypatch, httpx.MockTransport(handler))
-    monkeypatch.delenv("LORE_RERANKER_ENABLED", raising=False)
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
 
     results = _make_results("X", "Y", "Z")
     assert rr.rerank_results("q", results) is results
@@ -178,7 +178,7 @@ def test_rerank_fallback_on_http_error(monkeypatch):
         return httpx.Response(500, json={"error": "internal"})
 
     _patch_client(monkeypatch, httpx.MockTransport(handler))
-    monkeypatch.delenv("LORE_RERANKER_ENABLED", raising=False)
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
 
     results = _make_results("P", "Q")
     assert rr.rerank_results("q", results) is results
@@ -191,7 +191,7 @@ def test_rerank_fallback_on_bad_json(monkeypatch):
         return httpx.Response(200, json={"unexpected": "shape"})
 
     _patch_client(monkeypatch, httpx.MockTransport(handler))
-    monkeypatch.delenv("LORE_RERANKER_ENABLED", raising=False)
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
 
     results = _make_results("M", "N")
     assert rr.rerank_results("q", results) is results
