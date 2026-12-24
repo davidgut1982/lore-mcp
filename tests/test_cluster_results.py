@@ -11,7 +11,7 @@ import lore.server as srv
 
 def test_cluster_results_schema_has_no_cluster_count_params():
     tool = next(t for t in srv._TOOL_DEFINITIONS if t.name == "cluster_results")
-    props = tool.inputSchema["properties"]
+    props = tool.input_schema["properties"]
     assert "num_clusters" not in props
     assert "n_clusters" not in props
     assert list(props) == ["results"]

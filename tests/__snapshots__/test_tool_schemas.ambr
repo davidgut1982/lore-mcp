@@ -37,6 +37,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Backfill Query Embeddings',
   })
 # ---
 # name: test_tool_schema_snapshot[cluster_results]
@@ -71,6 +72,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Cluster Results',
   })
 # ---
 # name: test_tool_schema_snapshot[deduplicate_results]
@@ -109,6 +111,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Deduplicate Results',
   })
 # ---
 # name: test_tool_schema_snapshot[get_hard_negatives]
@@ -170,6 +173,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Get Hard Negatives',
   })
 # ---
 # name: test_tool_schema_snapshot[get_retrieval_telemetry]
@@ -231,6 +235,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Get Retrieval Telemetry',
   })
 # ---
 # name: test_tool_schema_snapshot[get_telemetry_stats]
@@ -277,6 +282,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Get Telemetry Stats',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_add]
@@ -332,6 +338,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation Add',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_delete_experiment]
@@ -370,6 +377,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation Delete Experiment',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_delete_note]
@@ -408,6 +416,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation Delete Note',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_get]
@@ -438,6 +447,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation Get',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_list]
@@ -473,6 +483,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation List',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_list_experiments]
@@ -497,6 +508,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation List Experiments',
   })
 # ---
 # name: test_tool_schema_snapshot[investigation_log_experiment]
@@ -572,6 +584,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Investigation Log Experiment',
   })
 # ---
 # name: test_tool_schema_snapshot[journal_append]
@@ -629,6 +642,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Journal Append',
   })
 # ---
 # name: test_tool_schema_snapshot[journal_delete]
@@ -667,6 +681,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Journal Delete',
   })
 # ---
 # name: test_tool_schema_snapshot[journal_get]
@@ -697,6 +712,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Journal Get',
   })
 # ---
 # name: test_tool_schema_snapshot[journal_list]
@@ -725,6 +741,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Journal List',
   })
 # ---
 # name: test_tool_schema_snapshot[journal_search]
@@ -792,6 +809,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Journal Search',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_add]
@@ -873,6 +891,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Add',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_backfill_embeddings]
@@ -920,6 +939,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Backfill Embeddings',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_delete]
@@ -954,6 +974,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Delete',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_embedding_status]
@@ -978,6 +999,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Embedding Status',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_get]
@@ -1008,6 +1030,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Get',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_get_batch]
@@ -1042,6 +1065,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Get Batch',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_ingest_dir]
@@ -1124,6 +1148,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Ingest Dir',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_ingest_doc]
@@ -1202,6 +1227,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Ingest Doc',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_list]
@@ -1245,6 +1271,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb List',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_search]
@@ -1373,6 +1400,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Search',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_sync_status]
@@ -1408,6 +1436,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Sync Status',
   })
 # ---
 # name: test_tool_schema_snapshot[kb_update]
@@ -1509,6 +1538,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Kb Update',
   })
 # ---
 # name: test_tool_schema_snapshot[log_retrieval_feedback]
@@ -1572,6 +1602,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Log Retrieval Feedback',
   })
 # ---
 # name: test_tool_schema_snapshot[mcp_index_get_server]
@@ -1602,6 +1633,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Mcp Index Get Server',
   })
 # ---
 # name: test_tool_schema_snapshot[mcp_index_get_tool]
@@ -1632,6 +1664,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Mcp Index Get Tool',
   })
 # ---
 # name: test_tool_schema_snapshot[mcp_index_rebuild]
@@ -1656,6 +1689,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Mcp Index Rebuild',
   })
 # ---
 # name: test_tool_schema_snapshot[mcp_index_scan]
@@ -1688,6 +1722,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Mcp Index Scan',
   })
 # ---
 # name: test_tool_schema_snapshot[mcp_index_search]
@@ -1733,6 +1768,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Mcp Index Search',
   })
 # ---
 # name: test_tool_schema_snapshot[multi_search]
@@ -1763,6 +1799,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Multi Search',
   })
 # ---
 # name: test_tool_schema_snapshot[refresh_hard_negatives]
@@ -1802,6 +1839,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Refresh Hard Negatives',
   })
 # ---
 # name: test_tool_schema_snapshot[search_corpora]
@@ -1849,6 +1887,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Search Corpora',
   })
 # ---
 # name: test_tool_schema_snapshot[search_local]
@@ -1913,6 +1952,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Search Local',
   })
 # ---
 # name: test_tool_schema_snapshot[search_transcripts]
@@ -1954,6 +1994,7 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Search Transcripts',
   })
 # ---
 # name: test_tool_schema_snapshot[snapshot_config]
@@ -1989,5 +2030,6 @@
       'type': 'object',
       'x-fastmcp-wrap-result': True,
     }),
+    'title': 'Snapshot Config',
   })
 # ---

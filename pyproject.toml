@@ -30,11 +30,12 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    # Upper bounds: server.py uses the mcp 1.x low-level Server API
-    # (Server.list_tools was removed in mcp 2.0.0), and fastmcp 4.x requires
-    # mcp>=2.3. Production (CT 121) runs mcp 1.26.0 / fastmcp 3.3.1.
-    "mcp>=1.26.0,<2",
-    "fastmcp>=3.3.1,<4",
+    # mcp SDK 2.x / FastMCP 4.x (issue #51). The two move together: FastMCP
+    # >=4.2.8 requires mcp>=2.3. Lower bounds are the oldest versions the port
+    # is tested against (uv.lock pins them); the latest 2.x / 4.x are tested
+    # too. Upper bounds guard the next major of each.
+    "mcp>=2.3.0,<3",
+    "fastmcp>=4.2.8,<5",
     "pydantic>=2.0",
     "httpx>=0.24.0",
     "aiofiles>=23.2.1",

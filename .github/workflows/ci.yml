@@ -26,12 +26,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Verify mcp SDK is 1.x
-        # pyproject pins mcp>=1.26.0,<2 and fastmcp>=3.3.1,<4: server.py uses
-        # the mcp 1.x Server API (Server.list_tools is gone in mcp 2.0). Fail
-        # fast with a clear message if the resolver ever picks 2.x.
+      - name: Verify mcp SDK is 2.x and FastMCP is 4.x
+        # pyproject pins mcp>=2.3.0,<3 and fastmcp>=4.2.8,<5 (issue #51). The
+        # two move together (FastMCP 4 needs mcp 2.x). Fail fast with a clear
+        # message if the resolver ever lands on another major of either.
         run: |
-          python -c "import importlib.metadata as m; v = m.version('mcp'); print('mcp', v, 'fastmcp', m.version('fastmcp')); assert v.split('.')[0] == '1', f'mcp {v} is not 1.x'"
+          python -c "import importlib.metadata as m; v, f = m.version('mcp'), m.version('fastmcp'); print('mcp', v, 'fastmcp', f); assert v.split('.')[0] == '2', f'mcp {v} is not 2.x'; assert f.split('.')[0] == '4', f'fastmcp {f} is not 4.x'"
 
 
       - name: Pin Ruff
@@ -89,12 +89,12 @@ jobs:
         # KB-path tests skip on the _pg_available() guard.
         run: pip install -e ".[dev,semantic]"
 
-      - name: Verify mcp SDK is 1.x
-        # pyproject pins mcp>=1.26.0,<2 and fastmcp>=3.3.1,<4: server.py uses
-        # the mcp 1.x Server API (Server.list_tools is gone in mcp 2.0). Fail
-        # fast with a clear message if the resolver ever picks 2.x.
+      - name: Verify mcp SDK is 2.x and FastMCP is 4.x
+        # pyproject pins mcp>=2.3.0,<3 and fastmcp>=4.2.8,<5 (issue #51). The
+        # two move together (FastMCP 4 needs mcp 2.x). Fail fast with a clear
+        # message if the resolver ever lands on another major of either.
         run: |
-          python -c "import importlib.metadata as m; v = m.version('mcp'); print('mcp', v, 'fastmcp', m.version('fastmcp')); assert v.split('.')[0] == '1', f'mcp {v} is not 1.x'"
+          python -c "import importlib.metadata as m; v, f = m.version('mcp'), m.version('fastmcp'); print('mcp', v, 'fastmcp', f); assert v.split('.')[0] == '2', f'mcp {v} is not 2.x'; assert f.split('.')[0] == '4', f'fastmcp {f} is not 4.x'"
 
 
       - name: Cache embedding model

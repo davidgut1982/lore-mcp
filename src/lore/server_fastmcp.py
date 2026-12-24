@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Lore MCP Server (FastMCP 3.3.1 edition).
+Lore MCP Server (FastMCP 4.x / mcp SDK 2.x edition).
 
 This is a drop-in alternative front-end for the Lore knowledge layer built on
 PrefectHQ/FastMCP. It reuses the *verbatim* handler logic from ``lore.server``
@@ -37,6 +37,7 @@ import warnings
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, Optional
 
+import fastmcp
 import mcp.types as mt
 from fastmcp import FastMCP
 from fastmcp.server.middleware.middleware import (
@@ -180,7 +181,7 @@ mcp: FastMCP = FastMCP("lore", version=_PACKAGE_VERSION, lifespan=lore_lifespan)
 # ---------------------------------------------------------------------------
 # Middleware: guard unknown kwargs for tools that have a fixed parameter set.
 #
-# FastMCP 3.x rejects ``**kwargs`` in ``@mcp.tool()`` functions at
+# FastMCP (3.x and 4.x) rejects ``**kwargs`` in ``@mcp.tool()`` functions at
 # registration time. Unknown arguments therefore reach pydantic validation
 # inside ``tool._run()`` and raise ``PydanticValidationError``, which the
 # framework re-raises as a raw -32603 JSON-RPC error. That trips Hermes's
@@ -874,6 +875,11 @@ def backfill_query_embeddings(
 PROTOCOL_VERSION = "2025-11-25"
 
 
+def _derived_tool_title(name: str) -> str:
+    """The display title FastMCP 4 derives for a tool that sets none."""
+    return name.replace("_", " ").replace("-", " ").title()
+
+
 async def _tools_list_payload() -> list[dict]:
     """Return the tools array as plain dicts (name, description, inputSchema).
 
@@ -884,8 +890,21 @@ async def _tools_list_payload() -> list[dict]:
     tools = await mcp._list_tools()
     result = []
     for t in tools:
-        tool_dict = t.to_mcp_tool().model_dump(exclude_none=True)
+        # mcp 2.x models use snake_case attribute names; by_alias=True keeps the
+        # camelCase wire keys (inputSchema) this endpoint has always returned.
+        tool_dict = t.to_mcp_tool().model_dump(by_alias=True, mode="json", exclude_none=True)
         tool_dict.pop("outputSchema", None)
+        # Under mcp 1.x the (alias-less) dump emitted the metadata as "meta",
+        # not the spec alias "_meta". Keep emitting "meta" so the /mcp wire
+        # payload is byte-for-byte unchanged across the SDK 2.x port.
+        if "_meta" in tool_dict:
+            tool_dict["meta"] = tool_dict.pop("_meta")
+        # FastMCP 4 auto-derives a display title from the tool name ("kb_add"
+        # -> "Kb Add") when none is set; FastMCP 3 emitted no title. Drop only
+        # that derived value so /mcp clients see the exact pre-port payload; an
+        # explicitly configured title is still passed through.
+        if tool_dict.get("title") == _derived_tool_title(tool_dict["name"]):
+            del tool_dict["title"]
         result.append(tool_dict)
     return result
 
@@ -1028,6 +1047,12 @@ def _build_http_middleware() -> list[Middleware]:
     ]
 
 
+def _host_origin_protection() -> bool | Literal["auto"]:
+    """FastMCP Host/Origin guard mode: the operator's setting, else off (3.x parity)."""
+    configured = fastmcp.settings.http_host_origin_protection
+    return False if configured is None else configured
+
+
 def build_http_app(path: str = "/stream"):
     """Build the FastMCP Streamable-HTTP Starlette app with auth + CORS wired in.
 
@@ -1095,6 +1120,12 @@ def main() -> None:
         # stateless_http=True: no session state between requests (safe for
         #   load-balanced / single-process deployments).
         # json_response=True: responses are JSON rather than SSE event-stream.
+        #
+        # host_origin_protection: FastMCP 4 turns on a Host/Origin (DNS-rebinding)
+        # guard by default when bound to a loopback address; FastMCP 3 had none.
+        # It wraps the whole app (/mcp, /jsonrpc, /health too), so keep the 3.x
+        # behaviour unless an operator opts in via FASTMCP_HTTP_HOST_ORIGIN_PROTECTION.
+        # Access control stays with BearerAuthMiddleware (LORE_API_KEY).
         mcp.run(
             transport="http",
             host=host,
@@ -1104,6 +1135,7 @@ def main() -> None:
             json_response=True,
             middleware=_build_http_middleware(),
             show_banner=False,
+            host_origin_protection=_host_origin_protection(),
         )
         return
 

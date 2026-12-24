@@ -8,6 +8,8 @@ Complete setup instructions for all Knowledge-MCP backends and deployment option
 
 - **Python 3.11+** (Required)
 - **pip** or **uv** (Package manager)
+- MCP Python SDK **2.x** and FastMCP **4.x** (installed automatically as
+  dependencies: `mcp>=2.3,<3`, `fastmcp>=4.2.8,<5`)
 - **PostgreSQL 15+** with pgvector (Recommended)
 - **Claude Code** (For MCP integration)
 
@@ -20,6 +22,20 @@ pip install knowledge-mcp
 # From source (current)
 pip install git+https://github.com/your-username/knowledge-mcp.git
 ```
+
+### Upgrading an existing install from MCP SDK 1.x / FastMCP 3.x
+
+Lore up to 0.9.0 pinned `mcp<2` and `fastmcp<4`. Upgrading in place moves both
+together; the old versions cannot coexist with the new ones:
+
+```bash
+pip install --upgrade -e ".[semantic]"   # or: uv sync --frozen --extra semantic
+python -c "import importlib.metadata as m; print(m.version('mcp'), m.version('fastmcp'))"
+```
+
+The second command should print a 2.x and a 4.x version. Tool names, input
+schemas and the `/mcp` JSON-RPC responses are unchanged, so no client
+configuration needs to change.
 
 ## 🗄️ Backend Setup
 
