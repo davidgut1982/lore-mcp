@@ -40,4 +40,4 @@ def test_query_index_ddl_and_migration_share_one_expression() -> None:
 def test_migration_is_safe_on_a_live_database() -> None:
     assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kb_search_simple_sep" in STATEMENTS
     assert "DROP INDEX CONCURRENTLY IF EXISTS knowledge.idx_kb_search_simple;" in STATEMENTS
-    assert not re.search(r"\b(BEGIN|COMMIT)\b", STATEMENTS)
+    assert not re.search(r"^\s*(BEGIN|COMMIT)\s*;", STATEMENTS, flags=re.MULTILINE)

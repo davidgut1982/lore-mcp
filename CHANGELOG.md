@@ -33,9 +33,10 @@ All notable changes to this project are documented here.
 - PostgreSQL full-text and hybrid `kb_search` scanned the whole table on every
   call (about 4.7 s for 30k entries). `idx_kb_search_simple` from migration 004
   uses a different regex literal than the query, so PostgreSQL could not use it.
-  Migration 013 replaces it with `idx_kb_search_simple_sep`; results and ranking
-  are unchanged. Apply it before upgrading, otherwise startup builds the index
-  while blocking writes to `kb_entries`.
+  Migration 013 replaces it with `idx_kb_search_simple_sep`. Matches and scores
+  are unchanged, but which of several equally scored entries make the top N can
+  differ. Apply it before upgrading and do not (re)start Lore while it runs; see
+  the instructions in the migration file.
 
 ### Removed
 - `lore.server.app`, the unused mcp 1.x low-level `Server` instance (its

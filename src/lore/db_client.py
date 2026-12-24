@@ -287,7 +287,18 @@ class LocalPostgresClient:
             # dotted/slashed identifiers like asyncio.gather are split into
             # individual tokens. Idempotent (CREATE INDEX IF NOT EXISTS).
             cursor.execute(KB_FTS_SIMPLE_INDEX_DDL.rstrip(";"))
-            logger.debug("idx_kb_search_simple_sep ensured")
+            # IF NOT EXISTS also accepts the INVALID index an interrupted migration
+            # 013 leaves behind. Only report it: rebuilding here would block writes.
+            cursor.execute(
+                "SELECT indisvalid FROM pg_index "
+                "WHERE indexrelid = to_regclass('knowledge.idx_kb_search_simple_sep')"
+            )
+            index_row = cursor.fetchone()
+            if index_row and index_row[0] is False:
+                logger.warning(
+                    "idx_kb_search_simple_sep is INVALID, so full-text search scans the "
+                    "whole table. Run migrations/013_kb_fts_simple_index_fix.sql again."
+                )
 
             # Issue #26: pg_trgm extension + GIN trigram index on content so the
             # lexical ILIKE '%...%' substring paths stop sequentially scanning a
