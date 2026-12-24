@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
 
-from lore.search import exclude_topics_sql
+from lore.search import KB_FTS_SIMPLE_EXPR, exclude_topics_sql
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,15 @@ KB_FTS_ENGLISH_COMBINED_INDEX_DDL = (
     "     to_tsvector('english',"
     "         coalesce(title, '') || ' ' || coalesce(content, ''))"
     " );"
+)
+
+# Replaces idx_kb_search_simple: migration 004 built that one with a different
+# regex literal than the query uses, so it was never used. The new name makes
+# IF NOT EXISTS build the right index on those databases. The live DB uses the
+# CONCURRENTLY variant in migrations/013_kb_fts_simple_index_fix.sql.
+KB_FTS_SIMPLE_INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS idx_kb_search_simple_sep"
+    f" ON knowledge.kb_entries USING gin({KB_FTS_SIMPLE_EXPR});"
 )
 
 
@@ -277,14 +286,8 @@ class LocalPostgresClient:
             # Issue #10: GIN index using simple config + regexp_replace so that
             # dotted/slashed identifiers like asyncio.gather are split into
             # individual tokens. Idempotent (CREATE INDEX IF NOT EXISTS).
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_kb_search_simple "
-                "    ON knowledge.kb_entries "
-                "    USING gin(to_tsvector('simple', regexp_replace("
-                "        coalesce(title,'') || ' ' || coalesce(content,''),"
-                "        '[.,/\\\\:_-]', ' ', 'g')))"
-            )
-            logger.debug("idx_kb_search_simple ensured")
+            cursor.execute(KB_FTS_SIMPLE_INDEX_DDL.rstrip(";"))
+            logger.debug("idx_kb_search_simple_sep ensured")
 
             # Issue #26: pg_trgm extension + GIN trigram index on content so the
             # lexical ILIKE '%...%' substring paths stop sequentially scanning a

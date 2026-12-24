@@ -155,7 +155,7 @@ def test_fts_english_combined_index_exists(server_module: ModuleType) -> None:
 
 def test_fts_simple_index_exists(server_module: ModuleType) -> None:
     """The simple-config FTS GIN index (Issue #10) must exist and be valid."""
-    assert _index_is_valid(server_module, "idx_kb_search_simple")
+    assert _index_is_valid(server_module, "idx_kb_search_simple_sep")
 
 
 def test_trgm_index_exists(server_module: ModuleType) -> None:
