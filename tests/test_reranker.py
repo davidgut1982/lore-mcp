@@ -7,6 +7,7 @@ these tests run offline without the reranker service.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -303,7 +304,7 @@ def test_breaker_retries_after_cooldown(monkeypatch):
     _patch_client(monkeypatch, _counting_failing_transport(counter))
     monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
     now = {"t": 1000.0}
-    monkeypatch.setattr(rr.time, "monotonic", lambda: now["t"])
+    monkeypatch.setattr(rr, "time", SimpleNamespace(monotonic=lambda: now["t"]))
     results = _make_results("A", "B")
 
     for _ in range(rr._BREAKER_THRESHOLD):

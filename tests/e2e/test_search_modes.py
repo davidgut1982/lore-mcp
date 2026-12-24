@@ -313,9 +313,7 @@ class TestCrossModeConsistency:
             f"Hybrid IDs: {sorted(hybrid_ids)}"
         )
 
-    def test_default_mode_returns_results(
-        self, crossmode_corpus: tuple[LoreClient, str]
-    ) -> None:
+    def test_default_mode_returns_results(self, crossmode_corpus: tuple[LoreClient, str]) -> None:
         """kb_search without an explicit search_mode should also return results."""
         client, sentinel = crossmode_corpus
         result = client.kb_search(sentinel)

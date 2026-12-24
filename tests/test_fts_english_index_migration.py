@@ -35,9 +35,7 @@ from pathlib import Path
 from lore import db_client
 
 MIGRATION_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "migrations"
-    / "011_kb_fts_english_combined_index.sql"
+    Path(__file__).resolve().parents[1] / "migrations" / "011_kb_fts_english_combined_index.sql"
 )
 
 INDEX_NAME = "idx_kb_entries_fts_english_combined"
@@ -53,9 +51,7 @@ def _migration_statements() -> list[str]:
     """Return the executable (non-comment) statements from migration 011."""
     text = MIGRATION_PATH.read_text()
     # Strip full-line SQL comments, then split on the statement terminator.
-    sql_lines = [
-        line for line in text.splitlines() if not line.lstrip().startswith("--")
-    ]
+    sql_lines = [line for line in text.splitlines() if not line.lstrip().startswith("--")]
     body = "\n".join(sql_lines)
     return [_normalize_sql(s) for s in body.split(";") if s.strip()]
 
@@ -101,9 +97,9 @@ def test_migration_and_constant_share_index_name() -> None:
     """Migration SQL and the db_client constant define the same index object."""
     statements = _migration_statements()
     migration_index_stmts = [s for s in statements if INDEX_NAME in s]
-    assert (
-        len(migration_index_stmts) == 1
-    ), f"expected one index statement, got {migration_index_stmts}"
+    assert len(migration_index_stmts) == 1, (
+        f"expected one index statement, got {migration_index_stmts}"
+    )
     assert INDEX_NAME in db_client.KB_FTS_ENGLISH_COMBINED_INDEX_DDL
 
 
@@ -123,9 +119,7 @@ def test_migration_index_statement_uses_combined_expression() -> None:
 
 def test_ci_bootstrap_schema_contains_combined_index() -> None:
     """ci_bootstrap_schema.sql must contain a CREATE INDEX for the combined FTS index."""
-    bootstrap_path = (
-        Path(__file__).resolve().parents[1] / "scripts" / "ci_bootstrap_schema.sql"
-    )
+    bootstrap_path = Path(__file__).resolve().parents[1] / "scripts" / "ci_bootstrap_schema.sql"
     assert bootstrap_path.is_file()
     text = bootstrap_path.read_text()
     assert re.search(

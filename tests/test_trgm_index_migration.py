@@ -41,9 +41,7 @@ def _migration_statements() -> list[str]:
     """Return the executable (non-comment) statements from migration 010."""
     text = MIGRATION_PATH.read_text()
     # Strip full-line SQL comments, then split on the statement terminator.
-    sql_lines = [
-        line for line in text.splitlines() if not line.lstrip().startswith("--")
-    ]
+    sql_lines = [line for line in text.splitlines() if not line.lstrip().startswith("--")]
     body = "\n".join(sql_lines)
     return [_normalize_sql(s) for s in body.split(";") if s.strip()]
 
@@ -55,9 +53,7 @@ def test_migration_010_exists() -> None:
 
 def test_trgm_extension_constant_is_exact() -> None:
     """The extension DDL constant is the exact idempotent CREATE EXTENSION."""
-    assert db_client.KB_CONTENT_TRGM_EXTENSION_DDL == (
-        "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
-    )
+    assert db_client.KB_CONTENT_TRGM_EXTENSION_DDL == ("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
 
 
 def test_trgm_index_constant_is_exact() -> None:
