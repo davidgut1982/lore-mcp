@@ -277,10 +277,10 @@ def _pg_format_vector_literal(vector: list[float]) -> str:
 
 
 # Simple-config tsvector with technical separators (dot, comma, slash, backslash,
-# colon, underscore, hyphen) split into
-# words (Issue #10). Shared with the index DDL in lore.db_client: PostgreSQL uses
-# an expression index only when the query repeats its expression exactly, down to
-# the regex literal, and otherwise scans the whole table.
+# colon, underscore, hyphen) split into words (Issue #10). Shared with the index
+# DDL in lore.db_client: PostgreSQL uses an expression index only when the query
+# repeats its expression exactly, down to the regex literal, and otherwise scans
+# the whole table.
 KB_FTS_SEPARATORS_SQL = r"'[.,/\\:_-]'"
 KB_FTS_SIMPLE_EXPR = (
     "to_tsvector('simple', regexp_replace("
