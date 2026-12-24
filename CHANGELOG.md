@@ -20,6 +20,12 @@ All notable changes to this project are documented here.
   binds, is kept off unless `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` is set, to
   match FastMCP 3 behaviour.
 
+### Fixed
+- `LORE_API_AUTH_MODE=warn` log lines include the User-Agent and are deduplicated
+  per (client IP, reason, User-Agent), so a busy client no longer hides others on
+  the same machine. At most 10 user agents per IP and reason are logged separately
+  each minute; the rest share one line.
+
 ### Removed
 - `lore.server.app`, the unused mcp 1.x low-level `Server` instance (its
   decorator API no longer exists in mcp 2.x). `lore.server.list_tools()` and
