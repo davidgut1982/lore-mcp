@@ -32,6 +32,7 @@ import asyncio
 import itertools
 import json
 import logging
+import os
 from typing import Any, Optional
 
 import httpx
@@ -48,12 +49,35 @@ DEDUP_THRESHOLD = 0.10
 _VALID_SEARCH_MODES = ("fts", "semantic", "hybrid")
 
 
+def resolve_api_key(config: dict[str, Any] | None = None) -> str | None:
+    """Return the Lore API key: config ``lore_api_key``, else env ``LORE_API_KEY``.
+
+    Blank values count as unset. ``LORE_API_KEY`` may hold the server-side
+    comma-separated rotation list; the first non-empty entry is used.
+    """
+    configured = (config or {}).get("lore_api_key")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    for entry in os.environ.get("LORE_API_KEY", "").split(","):
+        if entry.strip():
+            return entry.strip()
+    return None
+
+
 class LoreClient:
     """Thin MCP-over-HTTP client for Lore's kb_* tools."""
 
-    def __init__(self, base_url: str = DEFAULT_LORE_URL, *, timeout: float = 8.0):
+    def __init__(
+        self,
+        base_url: str = DEFAULT_LORE_URL,
+        *,
+        timeout: float = 8.0,
+        api_key: str | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        # Optional LORE_API_KEY; sent as a Bearer token when set. Blank = none.
+        self._api_key = api_key.strip() if api_key and api_key.strip() else None
         # itertools.count() yields a thread-safe atomic increment (the next()
         # is a single C-level GIL-held op), so the concurrent kb_get fallback
         # can share one client across threads without racing the request id.
@@ -63,6 +87,16 @@ class LoreClient:
         self._supports_batch: bool | None = None
 
     # -- transport -----------------------------------------------------------
+
+    def _headers(self) -> dict[str, str]:
+        """JSON-RPC request headers, plus ``Authorization`` when a key is set."""
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
 
     def is_available(self) -> bool:
         """Cheap reachability check against Lore's /health endpoint.
@@ -90,10 +124,7 @@ class LoreClient:
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         }
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
+        headers = self._headers()
         resp = httpx.post(
             f"{self.base_url}/mcp", json=payload, headers=headers, timeout=self.timeout
         )
@@ -255,10 +286,7 @@ class LoreClient:
             "method": "tools/list",
             "params": {},
         }
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
+        headers = self._headers()
         resp = httpx.post(
             f"{self.base_url}/mcp", json=payload, headers=headers, timeout=self.timeout
         )
