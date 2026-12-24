@@ -369,7 +369,9 @@ def test_exclude_topics_vector_search_is_not_starved_by_hnsw(server_module, crow
     cursor = db._get_connection().cursor()
     try:
         # Small table: disable the alternatives so the planner uses the index.
-        cursor.execute("SET enable_seqscan = off; SET enable_sort = off")
+        # ef_search = 1 caps a plain index scan at one candidate, so the check
+        # below does not depend on how the (randomised) HNSW graph was built.
+        cursor.execute("SET enable_seqscan = off; SET enable_sort = off; SET hnsw.ef_search = 1")
         cursor.execute("EXPLAIN " + indexable, params)
         assert "idx_kb_embeddings_hnsw" in str(cursor.fetchall())
         cursor.execute(indexable, params)
@@ -377,7 +379,7 @@ def test_exclude_topics_vector_search_is_not_starved_by_hnsw(server_module, crow
 
         rows = search.vector_search_postgres(db, query, None, 5, [noise.upper()])
     finally:
-        cursor.execute("RESET enable_seqscan; RESET enable_sort")
+        cursor.execute("RESET enable_seqscan; RESET enable_sort; RESET hnsw.ef_search")
         cursor.close()
     assert len(rows) == 5
     assert {r["topic"] for r in rows} == {curated}
