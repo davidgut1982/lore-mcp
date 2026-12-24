@@ -60,7 +60,15 @@ def test_header_documents_role_and_apply_command() -> None:
     assert "latvian_user" in header
     assert "user=postgres" in header
     assert "-v ON_ERROR_STOP=1 -f migrations/012_hard_negative_pairs_grants.sql" in header
-    assert "PGOPTIONS='-c lore.app_role=<role>'" in header
+    assert "PGOPTIONS='-c lore.app_role=<role>' psql" in header
+    # sudo's env_reset drops PGOPTIONS, so the sudo form must pass it via env.
+    assert (
+        "sudo -u postgres env PGOPTIONS='-c lore.app_role=<role>' psql -d <lore db> "
+        "-v ON_ERROR_STOP=1 -f migrations/012_hard_negative_pairs_grants.sql" in header
+    )
+    for line in header.splitlines():
+        if "sudo -u postgres" in line and "PGOPTIONS" in line:
+            assert "sudo -u postgres env PGOPTIONS=" in line, line
 
 
 def _block(body: str, start: str) -> str:

@@ -22,8 +22,12 @@
 --   sudo -u postgres psql -d <lore db> -v ON_ERROR_STOP=1 \
 --        -f migrations/012_hard_negative_pairs_grants.sql
 --
--- To grant to a different role, prefix either command with
---   PGOPTIONS='-c lore.app_role=<role>'
+-- To grant to a different role, set lore.app_role through PGOPTIONS. For the
+-- remote form, prefix the command:
+--   PGOPTIONS='-c lore.app_role=<role>' psql "host=... user=postgres" ...
+-- With sudo, PGOPTIONS must be passed through `env` AFTER sudo, because sudo's
+-- env_reset drops it (lore.app_role would silently stay unset):
+--   sudo -u postgres env PGOPTIONS='-c lore.app_role=<role>' psql -d <lore db> -v ON_ERROR_STOP=1 -f migrations/012_hard_negative_pairs_grants.sql
 --
 -- Behaviour:
 --   * table missing -> NOTICE and skip (migration 007 not applied yet, so
