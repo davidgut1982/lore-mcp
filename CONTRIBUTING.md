@@ -91,6 +91,7 @@ Legacy scripts (`dev-utils/`, `examples/`, `scripts/migration/`, `scripts/smoke_
 
 - Most failures auto-fix. Re-run `git add` and `git commit`.
 - `gitleaks` blocks commits with secrets. Remove the credential, re-stage, and try again. Confirmed false positives go in `.gitleaksignore`.
+- The `gitleaks` hook scans only staged changes; run `gitleaks git .` for a full-history scan.
 - `mypy` type errors require manual fixes.
 
 **ggshield:**
