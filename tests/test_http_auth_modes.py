@@ -326,11 +326,11 @@ def test_warn_mode_dedupes_per_ip_and_reason(warn_env, caplog):
 def test_limiter_separates_ips():
     clock = _FakeClock()
     limiter = http_auth._WarnLogLimiter(interval=60.0, clock=clock)
-    assert limiter.should_log("10.0.0.1", "missing") == (True, 0)
-    assert limiter.should_log("10.0.0.1", "missing") == (False, 0)
-    assert limiter.should_log("10.0.0.2", "missing") == (True, 0)
+    assert limiter.should_log("10.0.0.1", "missing") == (True, 0, False)
+    assert limiter.should_log("10.0.0.1", "missing") == (False, 0, False)
+    assert limiter.should_log("10.0.0.2", "missing") == (True, 0, False)
     clock.now += 60
-    assert limiter.should_log("10.0.0.1", "missing") == (True, 1)
+    assert limiter.should_log("10.0.0.1", "missing") == (True, 1, False)
 
 
 def test_limiter_bounded_entries():
@@ -339,6 +339,36 @@ def test_limiter_bounded_entries():
     for i in range(10):
         assert limiter.should_log(f"10.0.0.{i}", "missing")[0] is True
     assert len(limiter._state) <= 3
+
+
+def test_warn_mode_logs_each_user_agent_once(warn_env, caplog):
+    """A busy client must not hide another one on the same machine."""
+    client = TestClient(_build_app(http_auth._WarnLogLimiter(clock=_FakeClock())))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        for agent in ["busy/1.0"] * 5 + ["quiet/2.0", "busy/1.0"]:
+            client.post("/mcp", json={}, headers={"User-Agent": agent})
+    msgs = [r.getMessage() for r in _warn_records(caplog)]
+    assert len(msgs) == 2
+    assert 'user-agent="busy/1.0"' in msgs[0] and 'user-agent="quiet/2.0"' in msgs[1]
+
+
+def test_limiter_bounds_callers_per_ip():
+    clock = _FakeClock()
+    limiter = http_auth._WarnLogLimiter(interval=60.0, clock=clock, max_callers=3)
+    results = [limiter.should_log("10.0.0.1", "missing", f"ua{i}") for i in range(1000)]
+    assert sum(emit for emit, _, _ in results) == 4  # 3 callers + 1 overflow line
+    assert results[3] == (True, 0, True)
+    assert len(limiter._state["10.0.0.1", "missing"]) == 4
+    # Other IPs are unaffected, and known callers keep their own entry.
+    assert limiter.should_log("10.0.0.2", "missing", "ua999") == (True, 0, False)
+    assert limiter.should_log("10.0.0.1", "missing", "ua0") == (False, 0, False)
+
+    clock.now += 60  # stale callers make room; overflow still reports its count
+    assert [limiter.should_log("10.0.0.1", "missing", f"new{i}") for i in range(3)] == [
+        (True, 0, False),
+        (True, 0, False),
+        (True, 996, True),
+    ]
 
 
 # ---------------------------------------------------------------------------

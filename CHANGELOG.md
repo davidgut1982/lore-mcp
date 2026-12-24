@@ -10,6 +10,13 @@ All notable changes to this project are documented here.
   never sourced, and its key is only sent to the default URLs or the
   `LORE_MCP_URL` named in the file. `kb` also redacts the key (8 characters or
   more) from responses.
+- `kb_search` accepts `exclude_topics` (list of strings, default none). Matching
+  entries are dropped in SQL before any limit, in every search mode, both hybrid
+  branches and the lexical fallback. Matching ignores case and surrounding
+  whitespace, entries with a NULL topic are kept, and exclusion wins over
+  `topic`. On PostgreSQL, vector searches with an exclusion use an exact scan
+  instead of the HNSW index, which would filter too late and return too few rows.
+  Not supported on the Supabase backend (returns an error).
 
 ### Changed
 - **MCP Python SDK 2.x and FastMCP 4.x** (issue #51): dependencies move from
@@ -26,6 +33,24 @@ All notable changes to this project are documented here.
 - FastMCP 4's Host/Origin guard, which it enables by default for loopback
   binds, is kept off unless `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` is set, to
   match FastMCP 3 behaviour.
+
+### Fixed
+- `LORE_API_AUTH_MODE=warn` log lines include the User-Agent and are deduplicated
+  per (client IP, reason, User-Agent), so a busy client no longer hides others on
+  the same machine. At most 10 user agents per IP and reason are logged separately
+  each minute; the rest share one line.
+- `mcp_index_search` and `mcp_index_get_tool` always came back empty on
+  PostgreSQL, logging `column "mcp_servers" does not exist`: they used a
+  Supabase-only embedded select. The staleness check read a nonexistent
+  `scan_time` column (now `created_at`) and is skipped when
+  `LORE_MCP_SERVERS_PATH` is unset.
+- PostgreSQL full-text and hybrid `kb_search` scanned the whole table on every
+  call (about 4.7 s for 30k entries). `idx_kb_search_simple` from migration 004
+  uses a different regex literal than the query, so PostgreSQL could not use it.
+  Migration 013 replaces it with `idx_kb_search_simple_sep`. Matches and scores
+  are unchanged, but which of several equally scored entries make the top N can
+  differ. Apply it before upgrading and do not (re)start Lore while it runs; see
+  the instructions in the migration file.
 
 ### Removed
 - `lore.server.app`, the unused mcp 1.x low-level `Server` instance (its

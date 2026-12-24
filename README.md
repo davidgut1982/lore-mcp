@@ -249,6 +249,8 @@ HTTP auth is **opt-in** and off by default:
 
    Watch the server log for `LORE_API_AUTH_MODE=warn: missing API key from
    <ip>` / `invalid API key from <ip>` lines and fix each client they name.
+   Lines end with the client's `user-agent`, so clients on one machine are
+   logged separately (up to 10 per IP and reason per minute).
 3. **Enforce.** Once no warnings appear for a while, remove
    `LORE_API_AUTH_MODE` (or set it to `enforce`) and restart. Unauthenticated
    requests now get `401`.
@@ -429,7 +431,7 @@ lore-mcp
 | `LATVIAN_XTTS_ROOT` | _(unset)_ | Optional transcript root for `search_transcripts`. Unset → returns a clean "not configured" result. |
 | `INGEST_ROOT` | _(unset)_ | Optional corpora root for `search_corpora`. Unset → returns a clean "not configured" result. |
 | `LORE_API_KEY` | _(unset)_ | **Opt-in HTTP auth.** Comma-separated list of accepted keys. Set → require `Authorization: Bearer <key>` matching any key on HTTP/SSE requests (401 otherwise, unless `LORE_API_AUTH_MODE=warn`). Unset → HTTP is open (and a warning is logged on non-localhost binds). stdio is never affected. |
-| `LORE_API_AUTH_MODE` | `enforce` | `enforce` rejects missing/invalid tokens with 401. `warn` lets them through and logs a deduplicated WARNING (client IP, method, path, reason; never the token). Any other value fails closed to `enforce`. Ignored when `LORE_API_KEY` is unset. |
+| `LORE_API_AUTH_MODE` | `enforce` | `enforce` rejects missing/invalid tokens with 401. `warn` lets them through and logs a deduplicated WARNING (client IP, method, path, reason, User-Agent; never the token). Any other value fails closed to `enforce`. Ignored when `LORE_API_KEY` is unset. |
 | `LORE_CORS_ORIGINS` | `*` | Comma-separated CORS allow-list. `*` (default) disables credentials per the CORS spec; explicit origins enable credentialed CORS. |
 
 The deployment-specific search roots (`LATVIAN_LEARNING_ROOT`,
