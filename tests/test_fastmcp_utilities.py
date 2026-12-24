@@ -286,6 +286,10 @@ def test_kb_search_wrapper_returns_results(monkeypatch):
             return QueryResult(data=self._rows)
 
     monkeypatch.setattr(srv, "db", _SearchFakeDb())
+    # Bypass reranker: unit tests must not make network calls.
+    import lore.reranker as _reranker
+
+    monkeypatch.setattr(_reranker, "rerank_results", lambda q, r: r)
     result = fm.kb_search(query="test query")
     data = json.loads(result)
     assert data["ok"] is True

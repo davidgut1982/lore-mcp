@@ -1249,7 +1249,7 @@
 # ---
 # name: test_tool_schema_snapshot[kb_search]
   dict({
-    'description': 'Search knowledge base. Lexical FTS5 (or LIKE fallback) by default; set semantic=true / hybrid=true / search_mode=hybrid to use vector embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true).',
+    'description': 'Search knowledge base. Lexical FTS5 (or LIKE fallback) by default; set semantic=true / hybrid=true / search_mode=hybrid to use vector embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true). Results are re-ranked by a cross-encoder (LORE_RERANKER_ENABLED=true).',
     'inputSchema': dict({
       'additionalProperties': False,
       'properties': dict({

@@ -12,7 +12,7 @@ from enum import Enum
 from pydantic import BaseModel, Field
 
 
-class MemoryType(str, Enum):
+class MemoryType(str, Enum):  # noqa: UP042 - keep str mixin semantics (str() / format())
     """Category of an extracted memory.
 
     Inherits from ``str`` so the enum members serialize to their bare
