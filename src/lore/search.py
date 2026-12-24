@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -96,6 +96,36 @@ def reciprocal_rank_fusion(
 
 
 # ---------------------------------------------------------------------------
+# Topic exclusion
+# ---------------------------------------------------------------------------
+
+
+def matching_topics(stored: Iterable[str | None], exclude_topics: Iterable[str]) -> list[str]:
+    """The ``stored`` topics named by ``exclude_topics``, exactly as stored.
+
+    Matching ignores case and surrounding whitespace. It is done here rather
+    than in SQL because SQLite's ``lower()``, and PostgreSQL's under a C locale,
+    only handle ASCII. Blank names and NULL topics match nothing.
+    """
+    wanted = {name for t in exclude_topics if (name := t.strip().lower())}
+    return [t for t in stored if t is not None and t.strip().lower() in wanted]
+
+
+def exclude_topics_sql(
+    column: str, exclude_topics: Sequence[str], placeholder: str
+) -> tuple[str, list[str]]:
+    """Parameterised condition (and its params) dropping rows in ``exclude_topics``.
+
+    ``exclude_topics`` is a non-empty list of exact stored topics (see
+    :func:`matching_topics`). Rows whose topic is NULL are kept; a bare
+    ``NOT IN`` would drop them. ``placeholder`` is ``%s`` (psycopg2) or ``?``
+    (sqlite3). ``column`` must be a trusted identifier.
+    """
+    marks = ", ".join([placeholder] * len(exclude_topics))
+    return f"({column} IS NULL OR {column} NOT IN ({marks}))", list(exclude_topics)
+
+
+# ---------------------------------------------------------------------------
 # Backend-specific search primitives (SQLite)
 # ---------------------------------------------------------------------------
 
@@ -105,6 +135,7 @@ def fts5_search_sqlite(
     query: str,
     topic: str | None,
     limit: int,
+    exclude_topics: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Run an FTS5 MATCH against ``knowledge_kb_entries_fts``.
 
@@ -131,6 +162,10 @@ def fts5_search_sqlite(
     if topic:
         sql += " AND k.topic = ?"
         params.append(topic)
+    if exclude_topics:
+        condition, values = exclude_topics_sql("k.topic", exclude_topics, "?")
+        sql += f" AND {condition}"
+        params.extend(values)
     sql += " ORDER BY score LIMIT ?"
     params.append(int(limit))
 
@@ -162,6 +197,7 @@ def vector_search_sqlite(
     query_vector: list[float],
     topic: str | None,
     limit: int,
+    exclude_topics: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """K-NN search via sqlite-vec vec0.
 
@@ -192,6 +228,12 @@ def vector_search_sqlite(
     if topic:
         sql += " AND k.topic = ?"
         params.append(topic)
+    if exclude_topics:
+        # vec0 picks its k nearest rows before the JOIN is filtered, so the
+        # exclusion must constrain the vec0 key itself to apply before k.
+        condition, values = exclude_topics_sql("topic", exclude_topics, "?")
+        sql += f" AND v.kb_id IN (SELECT kb_id FROM knowledge_kb_entries WHERE {condition})"
+        params.extend(values)
     sql += " ORDER BY v.distance"
 
     try:
@@ -239,6 +281,7 @@ def fts_search_postgres(
     query: str,
     topic: str | None,
     limit: int,
+    exclude_topics: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """PostgreSQL full-text search using ``websearch_to_tsquery`` and ``ts_rank_cd``.
 
@@ -279,6 +322,10 @@ def fts_search_postgres(
         # AND applies to the entire OR expression because it is parenthesised above.
         sql += " AND topic = %s"
         params.append(topic)
+    if exclude_topics:
+        condition, values = exclude_topics_sql("topic", exclude_topics, "%s")
+        sql += f" AND {condition}"
+        params.extend(values)
     sql += " ORDER BY score DESC NULLS LAST LIMIT %s"
     params.append(int(limit))
 
@@ -300,6 +347,7 @@ def vector_search_postgres(
     query_vector: list[float],
     topic: str | None,
     limit: int,
+    exclude_topics: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """K-NN cosine search via pgvector HNSW index on ``knowledge.kb_embeddings``.
 
@@ -334,7 +382,18 @@ def vector_search_postgres(
     if topic:
         sql += " AND e.topic = %s"
         params.append(topic)
-    sql += " ORDER BY em.embedding <=> q.qvec LIMIT %s"
+    order_by = "em.embedding <=> q.qvec"
+    if exclude_topics:
+        condition, values = exclude_topics_sql("e.topic", exclude_topics, "%s")
+        sql += f" AND {condition}"
+        params.extend(values)
+        # HNSW filters after the index scan: when the nearest neighbours are all
+        # excluded it returns few or no rows, and iterative scans still stop at
+        # hnsw.max_scan_tuples. "+ 0" makes the expression unindexable, which
+        # forces an exact scan (median about 56 ms for 30k halfvec(384) rows; the
+        # cost grows linearly with the table).
+        order_by = f"({order_by}) + 0"
+    sql += f" ORDER BY {order_by} LIMIT %s"
     params.append(int(limit))
 
     cursor = conn.cursor()
@@ -358,6 +417,7 @@ def hybrid_search_postgres(
     top_k: int,
     search_mode: str,
     encode_query: Any,
+    exclude_topics: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Orchestrate FTS + pgvector + RRF on PostgreSQL.
 
@@ -372,6 +432,7 @@ def hybrid_search_postgres(
         search_mode: ``"fts"``, ``"semantic"``, or ``"hybrid"``.
         encode_query: Callable returning the query embedding, or None when no
             embedder is available (forces ``fts`` even if ``hybrid`` requested).
+        exclude_topics: Exact stored topics dropped in each branch's SQL, before its LIMIT.
     """
     try:
         conn = db_client._get_connection()
@@ -387,7 +448,7 @@ def hybrid_search_postgres(
     vec_rows: list[dict[str, Any]] = []
 
     if search_mode in {"fts", "hybrid"}:
-        fts_rows = fts_search_postgres(db_client, query, topic, pool)
+        fts_rows = fts_search_postgres(db_client, query, topic, pool, exclude_topics)
 
     if search_mode in {"semantic", "hybrid"} and encode_query is not None:
         try:
@@ -396,7 +457,7 @@ def hybrid_search_postgres(
             logger.warning("Failed to encode query for PG semantic search: %s", exc)
             query_vec = None
         if query_vec is not None and getattr(db_client, "vec_extension_loaded", False):
-            vec_rows = vector_search_postgres(db_client, query_vec, topic, pool)
+            vec_rows = vector_search_postgres(db_client, query_vec, topic, pool, exclude_topics)
 
     if debug_search():
         logger.info(
@@ -466,6 +527,7 @@ def hybrid_search_sqlite(
     top_k: int,
     search_mode: str,
     encode_query: Any,
+    exclude_topics: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Orchestrate FTS5, vector, and RRF based on ``search_mode``.
 
@@ -477,6 +539,7 @@ def hybrid_search_sqlite(
         search_mode: ``"fts"``, ``"semantic"``, or ``"hybrid"``.
         encode_query: Callable returning the query embedding, or None if the
             caller couldn't load the embedder. Permits in-mode fallback.
+        exclude_topics: Exact stored topics dropped in each branch's SQL, before its LIMIT.
 
     Returns: list of result dicts (kb_id + metadata + ranking score).
     """
@@ -492,7 +555,7 @@ def hybrid_search_sqlite(
     vec_rows: list[dict[str, Any]] = []
 
     if search_mode in {"fts", "hybrid"} and getattr(db_client, "fts5_available", False):
-        fts_rows = fts5_search_sqlite(db_client, query, topic, pool)
+        fts_rows = fts5_search_sqlite(db_client, query, topic, pool, exclude_topics)
 
     if search_mode in {"semantic", "hybrid"} and encode_query is not None:
         try:
@@ -501,7 +564,7 @@ def hybrid_search_sqlite(
             logger.warning("Failed to encode query for semantic search: %s", exc)
             query_vec = None
         if query_vec is not None and getattr(db_client, "vec_extension_loaded", False):
-            vec_rows = vector_search_sqlite(db_client, query_vec, topic, pool)
+            vec_rows = vector_search_sqlite(db_client, query_vec, topic, pool, exclude_topics)
 
     if debug_search():
         logger.info(

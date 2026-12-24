@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
 
+from lore.search import exclude_topics_sql
+
 logger = logging.getLogger(__name__)
 
 # LocalPostgresClient: seconds to wait before retrying a failed connect /
@@ -451,6 +453,11 @@ class LocalPostgresClient:
         """Start a query on a table (Supabase-compatible interface)."""
         return TableQuery(self, name)
 
+    def distinct_topics(self) -> list[str | None]:
+        """Every distinct ``kb_entries.topic``, exactly as stored."""
+        rows = self.table("knowledge.kb_entries").select("DISTINCT topic").execute().data
+        return [row["topic"] for row in rows]
+
     def rpc(self, function_name: str, params: dict[str, Any] = None) -> QueryResult:
         """Call a stored function (RPC)."""
         conn = self._get_connection()
@@ -581,6 +588,11 @@ class TableQuery:
         self._filters.append((column, "IN", tuple(values)))
         return self
 
+    def exclude_topics(self, column: str, topics: list[str]) -> "TableQuery":
+        """Drop rows with one of these exact topics (see search.exclude_topics_sql)."""
+        self._filters.append((column, "EXCLUDE_TOPICS", topics))
+        return self
+
     def is_(self, column: str, value: Any) -> "TableQuery":
         """IS (for NULL checks)."""
         self._filters.append((column, "IS", value))
@@ -663,6 +675,10 @@ class TableQuery:
                 placeholders = ", ".join(["%s"] * len(value))
                 conditions.append(f"{column} IN ({placeholders})")
                 values.extend(value)
+            elif op == "EXCLUDE_TOPICS":
+                condition, params = exclude_topics_sql(column, value, "%s")
+                conditions.append(condition)
+                values.extend(params)
             else:
                 conditions.append(f"{column} {op} %s")
                 values.append(value)
@@ -854,6 +870,10 @@ class SupabaseWrapper:
     def table(self, name: str):
         """Return Supabase table query builder."""
         return SupabaseTableWrapper(self._client.table(name))
+
+    def distinct_topics(self) -> list[str | None]:
+        """Not available through PostgREST; fail rather than return unfiltered rows."""
+        raise NotImplementedError("exclude_topics is not supported on the Supabase backend")
 
     def rpc(self, function_name: str, params: dict[str, Any] = None) -> QueryResult:
         """Call a stored function (RPC)."""
@@ -1281,6 +1301,11 @@ class SqliteTableQuery:
         self._filters.append((column, "IN", tuple(values)))
         return self
 
+    def exclude_topics(self, column: str, topics: list[str]) -> "SqliteTableQuery":
+        """Drop rows with one of these exact topics (see search.exclude_topics_sql)."""
+        self._filters.append((column, "EXCLUDE_TOPICS", topics))
+        return self
+
     def is_(self, column: str, value: Any) -> "SqliteTableQuery":
         """IS (for NULL checks)."""
         self._filters.append((column, "IS", value))
@@ -1362,6 +1387,10 @@ class SqliteTableQuery:
                 placeholders = ", ".join(["?"] * len(value))
                 conditions.append(f"{column} IN ({placeholders})")
                 values.extend(value)
+            elif op == "EXCLUDE_TOPICS":
+                condition, params = exclude_topics_sql(column, value, "?")
+                conditions.append(condition)
+                values.extend(params)
             elif op == "ILIKE":
                 # SQLite has no native ILIKE; use LOWER() on both sides
                 conditions.append(f"LOWER({column}) LIKE LOWER(?)")
@@ -1752,6 +1781,11 @@ class SqliteClient:
     def table(self, name: str) -> SqliteTableQuery:
         """Start a query on a table (Supabase-compatible interface)."""
         return SqliteTableQuery(self, name)
+
+    def distinct_topics(self) -> list[str | None]:
+        """Every distinct ``kb_entries.topic``, exactly as stored."""
+        rows = self.table("knowledge.kb_entries").select("DISTINCT topic").execute().data
+        return [row["topic"] for row in rows]
 
     def rpc(self, function_name: str, params: dict[str, Any] = None) -> QueryResult:
         """

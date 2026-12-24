@@ -316,6 +316,138 @@ def test_first_search_on_fresh_client_is_hybrid(server_module, cleanup_topic, mo
 
 
 # ---------------------------------------------------------------------------
+# exclude_topics
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def crowded_topics(server_module):
+    """200 noise rows nearer to the query than 5 curated rows, as (noise, curated)."""
+    conn = server_module.db._get_connection()
+    vt = server_module.db.vector_type
+    tag = uuid.uuid4().hex[:8]
+    noise, curated = f"_test_noise_{tag}", f"_test_curated_{tag}"
+    cursor = conn.cursor()
+    try:
+        for topic, count, second in ((noise, 200, 0.0), (curated, 5, 1.0)):
+            for i in range(count):
+                kb_id = f"{topic}_{i}"
+                cursor.execute(
+                    "INSERT INTO knowledge.kb_entries (kb_id, topic, title, content) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (kb_id, topic, f"zebrafish {i}", "zebrafish notes"),
+                )
+                vector = [1.0, second, i / 1000] + [0.0] * 381
+                cursor.execute(
+                    "INSERT INTO knowledge.kb_embeddings "
+                    "(kb_id, embedding, content_hash, model_name) "
+                    f"VALUES (%s, %s::{vt}, 'test', 'test')",
+                    (kb_id, str(vector)),
+                )
+        yield noise, curated
+    finally:
+        cursor.execute(
+            "DELETE FROM knowledge.kb_entries WHERE topic = ANY(%s)", ([noise, curated],)
+        )
+        cursor.close()
+
+
+def test_exclude_topics_vector_search_is_not_starved_by_hnsw(server_module, crowded_topics):
+    """With HNSW forced on, excluded neighbours must not use up the result."""
+    from lore import search
+
+    noise, curated = crowded_topics
+    db = server_module.db
+    query = [1.0] + [0.0] * 383
+    condition, params = search.exclude_topics_sql("e.topic", [noise], "%s")
+    indexable = (
+        "SELECT e.topic FROM knowledge.kb_embeddings em "
+        f"JOIN knowledge.kb_entries e ON e.kb_id = em.kb_id WHERE {condition} "
+        f"ORDER BY em.embedding <=> %s::{db.vector_type} LIMIT 5"
+    )
+    params = [*params, str(query)]
+    cursor = db._get_connection().cursor()
+    try:
+        # Small table: disable the alternatives so the planner uses the index.
+        # ef_search = 1 caps a plain index scan at one candidate, so the check
+        # below does not depend on how the (randomised) HNSW graph was built.
+        cursor.execute("SET enable_seqscan = off; SET enable_sort = off; SET hnsw.ef_search = 1")
+        cursor.execute("EXPLAIN " + indexable, params)
+        assert "idx_kb_embeddings_hnsw" in str(cursor.fetchall())
+        cursor.execute(indexable, params)
+        assert len(cursor.fetchall()) < 5  # the failure mode being guarded against
+
+        rows = search.vector_search_postgres(db, query, None, 5, [noise])
+    finally:
+        cursor.execute("RESET enable_seqscan; RESET enable_sort; RESET hnsw.ef_search")
+        cursor.close()
+    assert len(rows) == 5
+    assert {r["topic"] for r in rows} == {curated}
+
+
+@pytest.mark.parametrize("mode", ["fts", "semantic", "hybrid"])
+def test_exclude_topics_applies_before_limit(server_module, crowded_topics, monkeypatch, mode):
+    noise, curated = crowded_topics
+    monkeypatch.setattr("lore.embeddings.encode_text", lambda _q: [1.0] + [0.0] * 383)
+    search = server_module.handle_kb_search
+    resp = search("zebrafish", search_mode=mode, top_k=5, exclude_topics=[f" {noise.upper()} "])
+    assert resp["ok"] is True, resp
+    assert [r["topic"] for r in resp["data"]["results"]] == [curated] * 5
+
+    conflict = search("zebrafish", search_mode=mode, topic=noise, exclude_topics=[noise])
+    assert conflict["data"]["results"] == []
+
+
+@pytest.mark.parametrize("semantic", ["true", "false"])
+@pytest.mark.parametrize(("prefix", "suffix"), [("É", ""), ("", "\xa0")])
+def test_exclude_topics_is_unicode_aware(
+    server_module, cleanup_topic, monkeypatch, semantic, prefix, suffix
+):
+    """Holds for any database locale: C-locale lower() only handles ASCII."""
+    s = server_module
+    stored = f"{prefix}{cleanup_topic}{suffix}"
+    s.handle_kb_add(topic=cleanup_topic, title="quokka", content="quokka")
+    s.handle_kb_add(topic=stored, title="quokka", content="quokka")
+    monkeypatch.setenv("LORE_SEMANTIC_SEARCH", semantic)
+    try:
+        resp = s.handle_kb_search(
+            "quokka", search_mode="hybrid", exclude_topics=[stored.strip().lower()]
+        )
+        topics = {r["topic"] for r in resp["data"]["results"]}
+        assert stored not in topics
+        # The NBSP variant normalises to cleanup_topic itself, so both go.
+        assert (cleanup_topic in topics) is bool(prefix)
+    finally:
+        cursor = s.db._get_connection().cursor()
+        cursor.execute("DELETE FROM knowledge.kb_entries WHERE topic = %s", (stored,))
+        cursor.close()
+
+
+def test_exclude_topics_lexical_fallback(server_module, crowded_topics, monkeypatch):
+    noise, curated = crowded_topics
+    monkeypatch.setenv("LORE_SEMANTIC_SEARCH", "false")
+    resp = server_module.handle_kb_search("zebrafish", search_mode="hybrid", exclude_topics=[noise])
+    assert resp["data"]["degraded"] is True
+    assert {r["topic"] for r in resp["data"]["results"]} == {curated}
+
+
+def test_exclude_topics_condition_keeps_null_topics(server_module):
+    """kb_entries.topic may be NOT NULL here, so check the condition on literals."""
+    from lore.search import exclude_topics_sql
+
+    condition, params = exclude_topics_sql("topic", ["noise"], "%s")
+    cursor = server_module.db._get_connection().cursor()
+    try:
+        cursor.execute(
+            f"SELECT topic FROM (VALUES (NULL), ('keep'), ('noise')) AS t(topic) WHERE {condition}",
+            params,
+        )
+        assert [r[0] for r in cursor.fetchall()] == [None, "keep"]
+    finally:
+        cursor.close()
+
+
+# ---------------------------------------------------------------------------
 # Backfill + status
 # ---------------------------------------------------------------------------
 
