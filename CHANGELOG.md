@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+- `scripts/kb` reads `LORE_API_KEY` from `/etc/lore/api.env` (or
+  `LORE_API_ENV_FILE`) when no key is in the environment. The file is parsed,
+  never sourced, and its key is only sent to the default URLs or the
+  `LORE_MCP_URL` named in the file. `kb` also redacts the key from responses.
+
 ### Changed
 - **MCP Python SDK 2.x and FastMCP 4.x** (issue #51): dependencies move from
   `mcp>=1.26.0,<2` / `fastmcp>=3.3.1,<4` to `mcp>=2.3.0,<3` / `fastmcp>=4.2.8,<5`

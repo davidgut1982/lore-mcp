@@ -236,7 +236,14 @@ HTTP auth is **opt-in** and off by default:
    `LORE_API_KEY=<key> LORE_API_AUTH_MODE=warn`. Nothing is rejected yet.
 2. **Migrate clients.** Give each client the key:
    - MCP clients (`~/.mcp.json`): add the `Authorization` header shown below.
-   - `scripts/kb`: export `LORE_API_KEY` (or `KB_API_KEY`).
+   - `scripts/kb`: export `LORE_API_KEY` (or `KB_API_KEY`), or put
+     `LORE_API_KEY=<key>` in `/etc/lore/api.env` (`LORE_API_ENV_FILE` changes
+     the path). `kb` parses that file itself when neither variable is set, so
+     cron and systemd need no shell setup. The file's key is only sent to `kb`'s
+     built-in default URLs or to the exact `LORE_MCP_URL=<url>` named in the
+     same file. If you point `KB_URL` elsewhere, `kb` warns and sends no key;
+     name the URL in the file or set the key in the environment. An unreadable
+     file gives a warning; a missing one is silent.
    - Hermes lore plugin: set `lore_api_key` in `plugins/lore/config.json`, or
      `LORE_API_KEY` in the Hermes environment.
 
