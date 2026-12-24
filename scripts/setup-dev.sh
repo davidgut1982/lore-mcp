@@ -39,7 +39,7 @@ setup_dev_env() {
     # Install package in editable mode with dev dependencies
     print_status "Installing development dependencies..."
     uv pip install -e .
-    uv pip install pytest pytest-cov pytest-asyncio mypy ruff black isort pre-commit
+    uv pip install pytest pytest-cov pytest-asyncio mypy ruff pre-commit
 
     # Install pre-commit hooks
     print_status "Setting up pre-commit hooks..."
@@ -98,7 +98,7 @@ print_dev_info() {
     echo "🔧 Available commands:"
     echo "  - Run tests: pytest tests/ -v"
     echo "  - Lint code: ruff check src/ tests/"
-    echo "  - Format code: black src/ tests/ && isort src/ tests/"
+    echo "  - Format code: ruff check --fix src/ tests/ && ruff format src/ tests/"
     echo "  - Type check: mypy src/"
     echo ""
     echo "🗄️  Database:"

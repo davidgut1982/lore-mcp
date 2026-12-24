@@ -1,0 +1,6 @@
+# gitleaks false positives (full-history scan: gitleaks git .).
+# All three are JWT *header-only* placeholders (eyJ...J9...), no payload or
+# signature, in documentation examples. Not credentials.
+929ca09e8553d38e7fb9792221f3f07e2c4460e8:docs/BUGFIX_2025-12-08.md:generic-api-key:88
+fef4f870086749c17726f6ba4faa007bcc334a79:examples/usage_examples.py:generic-api-key:43
+fef4f870086749c17726f6ba4faa007bcc334a79:examples/usage_examples.py:generic-api-key:44

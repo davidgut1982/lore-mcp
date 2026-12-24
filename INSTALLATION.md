@@ -192,7 +192,7 @@ python -m knowledge_mcp.server
 pip install -e ".[dev,test,docs]"
 
 # Or install manually
-pip install pytest pytest-asyncio black flake8 mypy sphinx
+pip install pytest pytest-asyncio ruff mypy pre-commit
 ```
 
 ## 🔧 Claude Code Integration

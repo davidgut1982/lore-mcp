@@ -289,11 +289,7 @@ class LoreClient:
                 # positional zip downstream would map content to the WRONG
                 # kb_id/title (a memory-integrity bug). Rebuilding the list
                 # from {kb_id -> entry} makes us robust to omission/reorder.
-                by_id = {
-                    e["kb_id"]: e
-                    for e in entries
-                    if isinstance(e, dict) and e.get("kb_id")
-                }
+                by_id = {e["kb_id"]: e for e in entries if isinstance(e, dict) and e.get("kb_id")}
                 return [by_id.get(k) for k in kb_ids]
             # Defensive: unexpected shape -> fall through to concurrent path.
             logger.debug("kb_get_batch returned unexpected shape: %s", data)
@@ -363,7 +359,5 @@ def add_or_update(
         client.kb_update(kb_id, content=content, title=title, tags=tags)
         return {"action": "updated", "kb_id": kb_id}
 
-    resp = client.kb_add(
-        topic=topic, title=title, content=content, tags=tags, author=author
-    )
+    resp = client.kb_add(topic=topic, title=title, content=content, tags=tags, author=author)
     return {"action": "added", "kb_id": resp.get("kb_id")}

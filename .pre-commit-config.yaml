@@ -1,44 +1,95 @@
+# Pre-commit hooks for lore-mcp.
+#
+#   pre-commit install                 # run on every commit
+#   pre-commit run --all-files         # what CI-equivalent local checking looks like
+#   pre-commit run --hook-stage manual --all-files   # also run the manual-only hooks
+#
+# Ruff settings (line length 100, rule selection, legacy-dir excludes) live in
+# pyproject.toml so pre-commit, `make lint` and CI all read the same config.
+
+# Generated / snapshot files: never rewrite these.
+exclude: |
+  (?x)^(
+    tests/__snapshots__/.*
+    | .*\.ambr
+    | uv\.lock
+    | dist/.*
+    | build/.*
+    | .*\.egg-info/.*
+  )$
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0
     hooks:
       - id: trailing-whitespace
+        # Keep Markdown hard line breaks (two trailing spaces).
+        args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-added-large-files
       - id: check-merge-conflict
       - id: debug-statements
 
-  - repo: https://github.com/psf/black
-    rev: 23.12.1
-    hooks:
-      - id: black
-        language_version: python3.11
-        args: [--line-length=88]
-
-  - repo: https://github.com/pycqa/isort
-    rev: 5.13.2
-    hooks:
-      - id: isort
-        args: [--profile=black, --line-length=88]
-
+  # Ruff replaces black + isort: `ruff check` covers import sorting (I rules)
+  # and `ruff format` is the formatter at the project's 100-column width.
+  # v0.15.14 matches the ruff locked in uv.lock / .venv. CI still runs
+  # ruff==0.1.8 for `ruff check src/ tests/`, so pyproject must keep only
+  # selectors 0.1.8 understands (the UP038 ignore is why newer ruff prints a
+  # "rule removed" warning; it is harmless). Aligning CI: issue #55.
+  # Legacy dirs excluded via pyproject extend-exclude: issue #56.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.1.8
+    rev: v0.15.14
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
 
+  # mypy: the codebase is not yet clean under the strict [tool.mypy] config
+  # (346 errors in src/lore, mostly server.py and db_client.py), so the
+  # commit-stage hook only checks modules that already pass. Add a module
+  # here once it is clean. Burn-down is tracked in issue #54; run the full
+  # check with:  pre-commit run mypy-full --hook-stage manual --all-files
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.8.0
+    rev: v2.1.0
     hooks:
       - id: mypy
-        additional_dependencies: [types-PyYAML, types-requests]
+        name: mypy (typed modules)
+        files: |
+          (?x)^src/lore/(
+            __init__
+            | embeddings
+            | reranker
+            | response
+            | search
+            | extraction/(client|dedup|filters|prompts|schema)
+          )\.py$
+        # follow-imports=silent: type-check imported lore modules for
+        # inference, but only report errors in the files listed above.
+        args: [--ignore-missing-imports, --follow-imports=silent]
+        additional_dependencies: ["pydantic>=2", "httpx", types-PyYAML, types-requests]
+      - id: mypy
+        alias: mypy-full
+        name: mypy (all of src/, manual)
+        stages: [manual]
+        files: ^src/
         args: [--ignore-missing-imports]
+        additional_dependencies: ["pydantic>=2", "httpx", types-PyYAML, types-requests]
 
+  # Secret scanning. gitleaks is keyless and runs on every commit (it scans
+  # the staged diff; for a full-history scan run `gitleaks git .`).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # ggshield needs a GitGuardian account and GITGUARDIAN_API_KEY, which
+  # contributors and CI do not have, so it is manual-only. With a key set:
+  #   pre-commit run ggshield --hook-stage manual
   - repo: https://github.com/gitguardian/ggshield
     rev: v1.25.0
     hooks:
       - id: ggshield
-        name: GitGuardian scan
+        name: GitGuardian scan (manual, needs GITGUARDIAN_API_KEY)
         language: python
-        stages: [commit]
+        stages: [manual]

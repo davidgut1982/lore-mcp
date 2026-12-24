@@ -18,7 +18,7 @@ os.environ['DB_PASSWORD'] = 'latvian_dev_password_2026'
 try:
     db = get_db_client()
     print("✓ Connected to local PostgreSQL database")
-    
+
     # Check if tables exist
     try:
         result = db.table('knowledge.kg_nodes').select('*').limit(1).execute()
@@ -44,6 +44,6 @@ try:
         print(f"✓ kb_entries count: {result.count}")
     except Exception as e:
         print(f"✗ Failed to count kb_entries: {e}")
-        
+
 except Exception as e:
     print(f"✗ Failed to connect: {e}")

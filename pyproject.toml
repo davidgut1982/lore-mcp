@@ -70,7 +70,6 @@ dev = [
     "pytest-timeout>=2.1.0",
     "httpx>=0.24.0",
     "pyyaml>=6.0",
-    "black>=23.0.0",
     "mypy>=1.5.0",
     "ruff>=0.1",
     "pre-commit>=3.3.0",
@@ -105,26 +104,13 @@ where = ["src"]
 [tool.setuptools.package-data]
 lore = ["py.typed"]
 
-[tool.black]
-line-length = 88
-target-version = ['py311']
-include = '\.pyi?$'
-exclude = '''
-/(
-    \.git
-  | \.hg
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | _build
-  | buck-out
-  | build
-  | dist
-)/
-'''
-
 [tool.mypy]
 python_version = "3.11"
+# src layout: resolve `lore` from src/ so it does not collide with the
+# Hermes plugin package at plugins/lore/ ("Duplicate module named lore").
+mypy_path = "src"
+explicit_package_bases = true
+exclude = ["^plugins/"]
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -141,13 +127,24 @@ strict_equality = true
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Legacy one-off scripts kept for reference; not linted or formatted. CI only
+# checks src/ and tests/, so this does not change CI. force-exclude makes the
+# excludes apply when files are passed explicitly (pre-commit does that).
+extend-exclude = [
+    "dev-utils",
+    "examples",
+    "scripts/migration",
+    "scripts/smoke_test.py",
+    "scripts/validate_pm_kb_integration.py",
+]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 ignore = [
     "E501",   # line too long — handler code has long strings
     "UP007",  # X | Y union syntax — keep Optional[] for clarity
-    "UP038",  # isinstance(x, (A, B)) — ruff 0.1.8 does not flag this; suppress to match pre-commit
+    "UP038",  # isinstance(x, (A, B)): ruff 0.1.8 (CI) flags it; newer ruff removed the rule and warns about this ignore
     "F401",   # unused imports — some are re-exported
 ]
 

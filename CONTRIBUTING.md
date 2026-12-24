@@ -73,27 +73,34 @@ Pre-commit hooks run *before* each commit and catch common issues early. They're
 | check-added-large-files | Blocks files >500KB |
 | check-merge-conflict | Blocks unresolved merge markers |
 | debug-statements | Detects leftover `pdb`, `breakpoint()` |
-| black | Code formatting (88-char line length) |
-| isort | Import sorting (Black-compatible profile) |
-| ruff | Fast linting + auto-fix |
-| mypy | Type checking (--ignore-missing-imports) |
-| ggshield | GitGuardian secret scan (blocks commits with API keys, credentials, etc.) |
+| ruff-check | Lint + import sorting, auto-fix (config in `pyproject.toml`) |
+| ruff-format | Code formatting (100-char line length) |
+| mypy (typed modules) | Strict type checking of the modules that already pass (#54) |
+| gitleaks | Keyless secret scan of the staged diff |
+
+Manual-only hooks (`pre-commit run <hook-id> --hook-stage manual --all-files`):
+
+| Hook | Purpose |
+|------|---------|
+| mypy-full | Strict mypy over all of `src/` (not clean yet, #54) |
+| ggshield | GitGuardian secret scan; needs `GITGUARDIAN_API_KEY` |
+
+Legacy scripts (`dev-utils/`, `examples/`, `scripts/migration/`, `scripts/smoke_test.py`, `scripts/validate_pm_kb_integration.py`) are excluded from ruff via `extend-exclude` in `pyproject.toml` (#56).
 
 **If a hook fails:**
 
 - Most failures auto-fix. Re-run `git add` and `git commit`.
-- `ggshield` blocks commits with secrets. Remove the credential, re-stage, and try again.
+- `gitleaks` blocks commits with secrets. Remove the credential, re-stage, and try again. Confirmed false positives go in `.gitleaksignore`.
+- The `gitleaks` hook scans only staged changes; run `gitleaks git .` for a full-history scan.
 - `mypy` type errors require manual fixes.
 
-**ggshield and External Contributors:**
+**ggshield:**
 
-`ggshield` requires a [GitGuardian](https://www.gitguardian.com/) account and `GITGUARDIAN_API_KEY` environment variable. External contributors without one will have every commit blocked. To skip this hook:
+`ggshield` requires a [GitGuardian](https://www.gitguardian.com/) account and a `GITGUARDIAN_API_KEY` environment variable, so it runs only on the manual stage and never blocks commits. With a key set:
 
 ```bash
-SKIP=ggshield git commit -m "your message"
+pre-commit run ggshield --hook-stage manual
 ```
-
-This is safe for local development. CI does not run ggshield.
 
 **To run all hooks manually:**
 
