@@ -18,6 +18,14 @@ import lore.reranker as rr
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _closed_breaker():
+    """Each test starts (and ends) with the circuit breaker closed."""
+    rr.reset_breaker()
+    yield
+    rr.reset_breaker()
+
+
 def _make_results(*titles: str) -> list[dict]:
     """Build minimal KB result dicts with the given titles."""
     return [
@@ -198,6 +206,139 @@ def test_rerank_fallback_on_bad_json(monkeypatch):
 
     results = _make_results("M", "N")
     assert rr.rerank_results("q", results) is results
+
+
+# ---------------------------------------------------------------------------
+# rerank_results — response validation (rows must match passages 1:1)
+# ---------------------------------------------------------------------------
+
+
+def _raw_rows_transport(rows: list[dict]):
+    """MockTransport that answers /rerank with exactly *rows* (no validation)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": rows})
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # fewer rows than passages: C would be silently dropped
+        [{"index": 1, "score": -1.0}, {"index": 0, "score": -2.0}],
+        # duplicate index: B twice, C dropped
+        [
+            {"index": 1, "score": -1.0},
+            {"index": 1, "score": -2.0},
+            {"index": 0, "score": -3.0},
+        ],
+        # out-of-range index
+        [
+            {"index": 3, "score": -1.0},
+            {"index": 1, "score": -2.0},
+            {"index": 0, "score": -3.0},
+        ],
+        # extra row
+        [
+            {"index": 2, "score": -1.0},
+            {"index": 1, "score": -2.0},
+            {"index": 0, "score": -3.0},
+            {"index": 0, "score": -4.0},
+        ],
+        # negative index (would wrap around in Python)
+        [
+            {"index": -1, "score": -1.0},
+            {"index": 1, "score": -2.0},
+            {"index": 0, "score": -3.0},
+        ],
+    ],
+    ids=["short", "duplicate", "out_of_range", "extra", "negative"],
+)
+def test_rerank_mismatched_response_falls_back(monkeypatch, caplog, rows):
+    """A response that is not a permutation of the sent indexes keeps the
+    original order (all results present) and logs a warning."""
+    _patch_client(monkeypatch, _raw_rows_transport(rows))
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
+    results = _make_results("A", "B", "C")
+
+    with caplog.at_level("WARNING", logger="lore.reranker"):
+        out = rr.rerank_results("q", results)
+
+    assert out is results
+    assert [r["title"] for r in out] == ["A", "B", "C"]
+    assert any("fallback to original order" in m for m in caplog.messages)
+
+
+# ---------------------------------------------------------------------------
+# rerank_results — circuit breaker
+# ---------------------------------------------------------------------------
+
+
+def _counting_failing_transport(counter: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        counter["calls"] += 1
+        raise httpx.ConnectError("refused")
+
+    return httpx.MockTransport(handler)
+
+
+def test_breaker_opens_after_threshold_and_skips_calls(monkeypatch):
+    counter = {"calls": 0}
+    _patch_client(monkeypatch, _counting_failing_transport(counter))
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
+    results = _make_results("A", "B")
+
+    for _ in range(rr._BREAKER_THRESHOLD):
+        assert rr.rerank_results("q", results) is results
+    assert counter["calls"] == rr._BREAKER_THRESHOLD
+
+    # Circuit is open: no HTTP call, original order returned.
+    assert rr.rerank_results("q", results) is results
+    assert counter["calls"] == rr._BREAKER_THRESHOLD
+
+
+def test_breaker_retries_after_cooldown(monkeypatch):
+    counter = {"calls": 0}
+    _patch_client(monkeypatch, _counting_failing_transport(counter))
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
+    now = {"t": 1000.0}
+    monkeypatch.setattr(rr.time, "monotonic", lambda: now["t"])
+    results = _make_results("A", "B")
+
+    for _ in range(rr._BREAKER_THRESHOLD):
+        rr.rerank_results("q", results)
+    now["t"] += rr._BREAKER_COOLDOWN_S + 0.1
+    rr.rerank_results("q", results)
+    assert counter["calls"] == rr._BREAKER_THRESHOLD + 1
+
+
+def test_breaker_success_resets_failure_count(monkeypatch):
+    monkeypatch.setenv("LORE_RERANKER_ENABLED", "true")
+    results = _make_results("A", "B")
+    # One transport whose behaviour is switched per phase (_patch_client must
+    # only be applied once per test: it wraps whatever httpx.Client currently is).
+    mode = {"fail": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode["fail"]:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(
+            200, json={"results": [{"index": 1, "score": -1.0}, {"index": 0, "score": -2.0}]}
+        )
+
+    _patch_client(monkeypatch, httpx.MockTransport(handler))
+    for _ in range(rr._BREAKER_THRESHOLD - 1):
+        rr.rerank_results("q", results)
+
+    mode["fail"] = False
+    assert [r["title"] for r in rr.rerank_results("q", results)] == ["B", "A"]
+
+    # The count restarted, so threshold-1 more failures leave the circuit closed.
+    mode["fail"] = True
+    for _ in range(rr._BREAKER_THRESHOLD - 1):
+        rr.rerank_results("q", results)
+    assert rr._skip_until == 0.0
 
 
 # ---------------------------------------------------------------------------
