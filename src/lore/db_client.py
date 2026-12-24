@@ -28,11 +28,18 @@ Usage:
 
 import logging
 import os
+import threading
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
 
 logger = logging.getLogger(__name__)
+
+# LocalPostgresClient: seconds to wait before retrying a failed connect /
+# schema init, and the default psycopg2 connect timeout (DB_CONNECT_TIMEOUT).
+_PG_INIT_RETRY_BACKOFF_S = 5.0
+_PG_DEFAULT_CONNECT_TIMEOUT_S = 5
 
 
 class DatabaseBackend(Enum):
@@ -114,6 +121,7 @@ class LocalPostgresClient:
         database: str = "lore",
         user: str = "lore_user",
         password: str = "",
+        connect_timeout: int = _PG_DEFAULT_CONNECT_TIMEOUT_S,
     ):
         """Initialize local PostgreSQL connection."""
         try:
@@ -130,39 +138,110 @@ class LocalPostgresClient:
         self.database = database
         self.user = user
         self.password = password
+        self.connect_timeout = connect_timeout
         self._conn = None
 
         # Semantic search state (Phase 2 / Issue #6). Populated by _init_schema().
         # Mirrors the SqliteClient interface so lore.search can stay backend-agnostic.
-        self.vec_extension_loaded: bool = False
+        # pgvector_version / vector_type are only meaningful once
+        # vec_extension_loaded is True, and reading that flag runs init first.
+        self._vec_extension_loaded: bool = False
         self.pgvector_version: str | None = None
         self.vector_type: str = "vector"  # "halfvec" when pgvector >= 0.7, else "vector"
         self._schema_initialized: bool = False
+        # Serializes connect + _init_schema so concurrent first callers init once.
+        self._init_lock = threading.RLock()
+        # Negative cache: after a failed connect/init, readers return False
+        # without touching the DB (or queueing on _init_lock) until this time.
+        self._next_init_retry_at: float = 0.0
 
         logger.info(f"LocalPostgresClient initialized for {database}@{host}:{port}")
 
+    @property
+    def vec_extension_loaded(self) -> bool:
+        """Whether pgvector + kb_embeddings are usable.
+
+        Reading this calls ``ensure_initialized()`` first, because callers such
+        as handle_kb_search check the flag *before* making any DB call; with
+        lazy init alone the first search of a fresh process always degraded to
+        lexical FTS. Read-only: only ``_init_schema`` sets the value.
+        """
+        if not self._schema_initialized:
+            self.ensure_initialized()
+        return self._vec_extension_loaded
+
+    def ensure_initialized(self) -> bool:
+        """Connect and run ``_init_schema`` until it succeeds once. Never raises.
+
+        Returns True once schema initialization has succeeded; after that it
+        is never re-run. On any failure (connect error, DDL error, anything
+        else) it logs, returns False, and blocks further attempts for
+        ``_PG_INIT_RETRY_BACKOFF_S`` seconds: calls inside that window return
+        False immediately without touching the DB, and the first call after it
+        retries. Concurrent callers serialize on ``_init_lock`` and re-check
+        both the initialized state and the backoff after acquiring it.
+        """
+        if self._schema_initialized:
+            return True
+        if time.monotonic() < self._next_init_retry_at:
+            return False
+        with self._init_lock:
+            if self._schema_initialized:
+                return True
+            if time.monotonic() < self._next_init_retry_at:
+                return False
+            try:
+                had_conn = self._conn is not None and not self._conn.closed
+                self._get_connection()  # runs _init_schema on a new connection
+                if had_conn:
+                    # Connection was opened earlier (e.g. by a query while init
+                    # was failing); _get_connection won't re-init it, so do it.
+                    self._run_init_schema()
+            except Exception as exc:  # noqa: BLE001 - read from hot paths; must not raise
+                logger.warning("PostgreSQL initialization failed; will retry: %s", exc)
+                self._schedule_init_retry()
+                return False
+            return self._schema_initialized
+
+    def _schedule_init_retry(self) -> None:
+        self._next_init_retry_at = time.monotonic() + _PG_INIT_RETRY_BACKOFF_S
+
+    def _run_init_schema(self) -> bool:
+        """Run ``_init_schema`` (caller holds ``_init_lock``); latch only on success."""
+        if self._init_schema():
+            self._schema_initialized = True
+            self._next_init_retry_at = 0.0
+            return True
+        self._schedule_init_retry()
+        return False
+
     def _get_connection(self):
         """Get or create database connection."""
-        if self._conn is None or self._conn.closed:
-            self._conn = self._psycopg2.connect(
-                host=self.host,
-                port=self.port,
-                database=self.database,
-                user=self.user,
-                password=self.password,
-            )
-            # Force UTF-8 decoding even when server_encoding is SQL_ASCII.
-            # Without this, psycopg2 uses ASCII and chokes on multi-byte chars (0xe2 etc).
-            self._conn.set_client_encoding("UTF8")
-            self._conn.autocommit = True
-            logger.debug("Created new PostgreSQL connection")
-            # Initialize semantic schema once per process (idempotent CREATE IF NOT EXISTS).
-            if not self._schema_initialized:
-                self._init_schema()
-                self._schema_initialized = True
-        return self._conn
+        conn = self._conn
+        if conn is not None and not conn.closed:
+            return conn
+        with self._init_lock:
+            if self._conn is None or self._conn.closed:
+                self._conn = self._psycopg2.connect(
+                    host=self.host,
+                    port=self.port,
+                    database=self.database,
+                    user=self.user,
+                    password=self.password,
+                    connect_timeout=self.connect_timeout,
+                )
+                # Force UTF-8 decoding even when server_encoding is SQL_ASCII.
+                # Without this, psycopg2 uses ASCII and chokes on multi-byte chars (0xe2 etc).
+                self._conn.set_client_encoding("UTF8")
+                self._conn.autocommit = True
+                logger.debug("Created new PostgreSQL connection")
+                # Initialize semantic schema (idempotent CREATE IF NOT EXISTS).
+                # Marked done only on success, so a failure is retried later.
+                if not self._schema_initialized:
+                    self._run_init_schema()
+            return self._conn
 
-    def _init_schema(self) -> None:
+    def _init_schema(self) -> bool:
         """Create kb_embeddings table for PostgreSQL semantic search.
 
         Idempotent: safe to call on every startup. Detects pgvector version
@@ -170,8 +249,12 @@ class LocalPostgresClient:
         Silently no-ops when the vector extension is not installed —
         lore.search degrades to FTS-only behavior in that case.
 
-        Sets self.vec_extension_loaded, self.pgvector_version, and
+        Sets self._vec_extension_loaded, self.pgvector_version, and
         self.vector_type so callers can introspect the live capabilities.
+
+        Returns False if a psycopg2 error aborted the schema setup (the caller
+        then retries later), True otherwise, including when pgvector is simply
+        not installed.
         """
         semantic_enabled = os.getenv("LORE_SEMANTIC_SEARCH", "false").strip().lower() == "true"
         conn = self._conn
@@ -180,6 +263,7 @@ class LocalPostgresClient:
         # (e.g. the GIN-index DDL), skip pgvector setup rather than referencing
         # an unbound _skip_pgvector later (UnboundLocalError).
         _skip_pgvector = True
+        ok = True
         try:
             # Issue #14: trust_score confidence column (idempotent ADD COLUMN IF
             # NOT EXISTS). Applied before the GIN index below so a fresh column
@@ -232,7 +316,7 @@ class LocalPostgresClient:
             )
             row = cursor.fetchone()
             if not row:
-                self.vec_extension_loaded = False
+                self._vec_extension_loaded = False
                 if semantic_enabled:
                     logger.warning(
                         "LORE_SEMANTIC_SEARCH=true but pgvector extension is not "
@@ -321,7 +405,7 @@ class LocalPostgresClient:
 
                 # Final verification: can we actually select from the table?
                 cursor.execute("SELECT 1 FROM knowledge.kb_embeddings LIMIT 0")
-                self.vec_extension_loaded = True
+                self._vec_extension_loaded = True
                 logger.info(
                     "PostgreSQL semantic ready: pgvector=%s, vector_type=%s(384)",
                     self.pgvector_version,
@@ -329,8 +413,8 @@ class LocalPostgresClient:
                 )
         except self._psycopg2.Error as exc:
             # Don't crash on schema init failure — degrade gracefully.
-            self.vec_extension_loaded = False
-            self._schema_initialized = False  # Allow retry on next reconnect.
+            self._vec_extension_loaded = False
+            ok = False  # Caller leaves _schema_initialized False and retries.
             if semantic_enabled:
                 logger.warning(
                     "Failed to initialize kb_embeddings schema: %s. "
@@ -360,6 +444,8 @@ class LocalPostgresClient:
             # failure internally, so no outer try/except is needed here.
             telemetry_module.ensure_hard_negative_schema(self._conn)
             logger.info("Hard negative pairs schema ready")
+
+        return ok
 
     def table(self, name: str) -> "TableQuery":
         """Start a query on a table (Supabase-compatible interface)."""
@@ -1684,6 +1770,21 @@ class SqliteClient:
             logger.debug("Closed SQLite connection")
 
 
+def _env_connect_timeout(override: Any = None) -> int:
+    """psycopg2 connect timeout: explicit override, else DB_CONNECT_TIMEOUT, else 5s."""
+    raw = override if override is not None else os.getenv("DB_CONNECT_TIMEOUT")
+    if raw is None or raw == "":
+        return _PG_DEFAULT_CONNECT_TIMEOUT_S
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid DB_CONNECT_TIMEOUT=%r; using %ss", raw, _PG_DEFAULT_CONNECT_TIMEOUT_S
+        )
+        return _PG_DEFAULT_CONNECT_TIMEOUT_S
+    return value if value > 0 else _PG_DEFAULT_CONNECT_TIMEOUT_S
+
+
 def get_db_client(
     backend: DatabaseBackend = None, **kwargs
 ) -> Union[LocalPostgresClient, SupabaseWrapper]:
@@ -1737,6 +1838,7 @@ def get_db_client(
             database=kwargs.get("database", os.getenv("DB_NAME", "lore")),
             user=kwargs.get("user", os.getenv("DB_USER", "lore_user")),
             password=kwargs.get("password", os.getenv("DB_PASSWORD", "")),
+            connect_timeout=_env_connect_timeout(kwargs.get("connect_timeout")),
         )
     elif backend == DatabaseBackend.SQLITE:
         from pathlib import Path
