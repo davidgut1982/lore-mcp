@@ -17,6 +17,7 @@ The FastMCP `mcp` object is module-level; we monkeypatch its `call_tool` and
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -336,3 +337,58 @@ def test_semantic_enabled_false_by_default(monkeypatch):
 def test_semantic_enabled_true_when_env_set(monkeypatch):
     monkeypatch.setenv("LORE_SEMANTIC_SEARCH", "true")
     assert fm._semantic_enabled() is True
+
+
+# ---------------------------------------------------------------------------
+# _tools_list_payload — /mcp wire shape is stable across the mcp SDK 2.x port
+# ---------------------------------------------------------------------------
+
+
+def test_tools_list_payload_wire_shape_matches_pre_sdk2():
+    """The /mcp tools/list entries keep their pre-SDK-2 shape.
+
+    mcp 2.x models expose snake_case attributes and FastMCP 4 derives a display
+    ``title`` from each tool name. Clients on /mcp must still see exactly the
+    keys mcp 1.x / FastMCP 3 emitted: camelCase ``inputSchema``, metadata under
+    ``meta`` (not ``_meta``), no ``outputSchema`` and no derived ``title``.
+    """
+    import asyncio
+
+    tools = asyncio.run(fm._tools_list_payload())
+    assert tools, "expected registered tools"
+    for tool in tools:
+        assert set(tool) == {"name", "description", "inputSchema", "meta"}, tool["name"]
+        assert tool["inputSchema"]["type"] == "object"
+
+
+def test_tools_list_payload_keeps_explicit_title(monkeypatch):
+    """Only the FastMCP-derived title is dropped; an explicit one passes through."""
+    import asyncio
+
+    tool = MagicMock()
+    tool.to_mcp_tool.return_value.model_dump.return_value = {
+        "name": "kb_add",
+        "title": "Add a KB entry",
+        "inputSchema": {"type": "object"},
+    }
+    monkeypatch.setattr(fm.mcp, "_list_tools", AsyncMock(return_value=[tool]))
+    assert asyncio.run(fm._tools_list_payload())[0]["title"] == "Add a KB entry"
+
+
+# ---------------------------------------------------------------------------
+# _host_origin_protection — FastMCP 3.x parity unless the operator opts in
+# ---------------------------------------------------------------------------
+
+
+def test_host_origin_protection_defaults_off(monkeypatch):
+    """FastMCP 4 would guard loopback binds by default; FastMCP 3 never did."""
+    monkeypatch.setattr(fm.fastmcp, "settings", SimpleNamespace(http_host_origin_protection=None))
+    assert fm._host_origin_protection() is False
+
+
+@pytest.mark.parametrize("configured", [True, "auto"])
+def test_host_origin_protection_honours_operator_setting(monkeypatch, configured):
+    monkeypatch.setattr(
+        fm.fastmcp, "settings", SimpleNamespace(http_host_origin_protection=configured)
+    )
+    assert fm._host_origin_protection() == configured

@@ -4,6 +4,28 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **MCP Python SDK 2.x and FastMCP 4.x** (issue #51): dependencies move from
+  `mcp>=1.26.0,<2` / `fastmcp>=3.3.1,<4` to `mcp>=2.3.0,<3` / `fastmcp>=4.2.8,<5`
+  (uv.lock: mcp 2.3.0, fastmcp 4.2.8). No client-visible change on `/mcp` and
+  `/jsonrpc`: tool names, input schemas, output shapes and the raw JSON-RPC
+  responses are identical to before.
+- `/stream` (native Streamable HTTP, not used by the bundled clients) now also
+  speaks the sessionless `2026-07-28` protocol; the `2024-11-05` to
+  `2025-11-25` handshake versions are negotiated exactly as before. Its
+  `tools/list` now includes a display `title` per tool, which FastMCP 4 derives
+  from the tool name (`kb_add` -> `Kb Add`); `/mcp` keeps omitting it. Request
+  bodies on `/stream` are capped at 4 MiB (SDK 2.x default).
+- FastMCP 4's Host/Origin guard, which it enables by default for loopback
+  binds, is kept off unless `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` is set, to
+  match FastMCP 3 behaviour.
+
+### Removed
+- `lore.server.app`, the unused mcp 1.x low-level `Server` instance (its
+  decorator API no longer exists in mcp 2.x). `lore.server.list_tools()` and
+  `lore.server.call_tool()` remain as plain coroutines, and the deprecated
+  `python -m lore.server` entry point still starts the FastMCP server.
+
 ## [0.9.0] - 2026-06-02
 
 ### Added

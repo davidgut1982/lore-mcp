@@ -243,6 +243,21 @@ endpoint is open.
 
 That’s it. Lore is ready.
 
+#### MCP SDK and protocol compatibility
+
+Lore runs on the MCP Python SDK 2.x (`mcp>=2.3,<3`) and FastMCP 4.x
+(`fastmcp>=4.2.8,<5`). Clients do not need to change anything:
+
+- `/mcp` and `/jsonrpc` (plain JSON-RPC, what the config above points at) are
+  Lore's own endpoints and return the same responses as before the SDK upgrade.
+- `/stream` (native MCP Streamable HTTP) accepts every handshake protocol
+  version `2024-11-05` through `2025-11-25` and also the sessionless
+  `2026-07-28` protocol that newer clients negotiate. Request bodies there are
+  capped at 4 MiB (an SDK 2.x default).
+- FastMCP 4 can validate `Host`/`Origin` headers (DNS-rebinding protection).
+  Lore leaves this off by default, as before; set
+  `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=auto` (or `true`) to turn it on.
+
 ---
 
 ## Tool Reference

@@ -18,8 +18,10 @@ def test_server_module_import():
     """The server module imports cleanly."""
     from lore import server
 
-    # The MCP Server instance is exposed as 'app' (used by the HTTP wrapper)
-    assert hasattr(server, "app"), "lore.server.app (MCP Server instance) missing"
+    # The in-process tool registry/dispatcher (the mcp 1.x low-level app
+    # was removed in the mcp 2.x port; FastMCP in server_fastmcp serves tools).
+    assert callable(getattr(server, "list_tools", None)), "lore.server.list_tools missing"
+    assert callable(getattr(server, "call_tool", None)), "lore.server.call_tool missing"
 
     # main() is the entry point referenced by pyproject.toml
     assert callable(getattr(server, "main", None)), "lore.server.main missing"

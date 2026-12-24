@@ -51,9 +51,11 @@ def _get_all_tools() -> list[dict[str, Any]]:
     result = []
     for tool in sorted(tools, key=lambda t: t.name):
         mcp_tool = tool.to_mcp_tool()
-        raw: dict[str, Any] = mcp_tool.model_dump(exclude_none=True)
+        # by_alias=True: mcp 2.x model fields are snake_case in Python; the
+        # camelCase aliases (inputSchema, outputSchema) are the wire format.
+        raw: dict[str, Any] = mcp_tool.model_dump(by_alias=True, mode="json", exclude_none=True)
         # Strip internal FastMCP metadata — clients never see this.
-        raw.pop("meta", None)
+        raw.pop("_meta", None)
         # Normalize to a stable JSON string, then parse back to a plain dict.
         # This removes any Python-specific ordering from nested dicts.
         normalized: dict[str, Any] = json.loads(json.dumps(raw, sort_keys=True))

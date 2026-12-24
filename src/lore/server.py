@@ -32,7 +32,6 @@ import jsonschema
 import sentry_sdk
 import yaml
 from mcp import types
-from mcp.server import Server
 
 from . import __version__ as _PACKAGE_VERSION
 from . import telemetry
@@ -61,9 +60,6 @@ if SENTRY_DSN:
     )
     logger.info("Sentry monitoring enabled")
 
-# Initialize MCP server
-app = Server("lore")
-
 # Database Configuration.
 #
 # The module-global ``db`` is initialised exactly once at startup — NOT at
@@ -74,8 +70,8 @@ app = Server("lore")
 # stray connection that is immediately discarded when main() re-initialises.
 #
 # Initialisation happens in exactly two places, both BEFORE any handler runs:
-#   - lore.server.main()                 (stdio + HTTP/SSE entry point)
-#   - lore.server_fastmcp.lore_lifespan  (FastMCP startup lifespan)
+#   - lore.server_fastmcp.lore_lifespan  (FastMCP startup lifespan; also
+#     reached via the deprecated lore.server.main() shim)
 # Handlers reference this module global directly, which is guaranteed to be a
 # live client by the time a request is dispatched.
 db = None
@@ -259,7 +255,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_add",
         description="Add a knowledge base entry",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "topic": {"type": "string", "description": "Topic"},
@@ -297,7 +293,7 @@ _TOOL_DEFINITIONS = [
             "set semantic=true / hybrid=true / search_mode=hybrid to use vector "
             "embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true)."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query"},
@@ -386,7 +382,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_get",
         description="Get full KB entry by ID",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {"kb_id": {"type": "string", "description": "KB entry ID"}},
             "required": ["kb_id"],
@@ -398,7 +394,7 @@ _TOOL_DEFINITIONS = [
             "Fetch full content for multiple KB entries by ID. Use after kb_search "
             "to retrieve content without N+1 round trips."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "kb_ids": {
@@ -414,7 +410,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_list",
         description="List KB entries",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "topic": {"type": "string", "description": "Filter by topic"},
@@ -438,7 +434,7 @@ _TOOL_DEFINITIONS = [
         description=(
             "Update existing KB entry content, title, topic, tags, verified state, and trust_score"
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "kb_id": {"type": "string", "description": "kb_id of entry to update"},
@@ -470,7 +466,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_delete",
         description="Delete existing KB entry from database",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "kb_id": {"type": "string", "description": "kb_id of entry to delete"},
@@ -487,7 +483,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="investigation_add",
         description="Add an investigation entry (open or append to an ops investigation)",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "topic": {"type": "string"},
@@ -501,7 +497,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="investigation_list",
         description="List investigations",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {"topic": {"type": "string", "description": "Filter by topic"}},
         },
@@ -509,7 +505,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="investigation_get",
         description="Get a single investigation entry by ID",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {"note_id": {"type": "string"}},
             "required": ["note_id"],
@@ -518,7 +514,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="investigation_log_experiment",
         description="Log a structured experiment within an investigation (hypothesis, methodology, results, conclusion)",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "title": {"type": "string"},
@@ -533,7 +529,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="investigation_list_experiments",
         description="List logged investigation experiments",
-        inputSchema={"type": "object", "properties": {}},
+        input_schema={"type": "object", "properties": {}},
     ),
     types.Tool(
         name="investigation_delete_note",
@@ -541,7 +537,7 @@ _TOOL_DEFINITIONS = [
             "Hard-delete an investigation note by note_id (Issue #21). Requires "
             "confirm=True; in LORE_ENV=production also requires confirm_production=True."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "note_id": {
@@ -569,7 +565,7 @@ _TOOL_DEFINITIONS = [
             "Requires confirm=True; in LORE_ENV=production also requires "
             "confirm_production=True."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "experiment_id": {
@@ -594,7 +590,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="journal_append",
         description="Append journal entry",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "entry_type": {
@@ -610,12 +606,15 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="journal_list",
         description="List journal entries",
-        inputSchema={"type": "object", "properties": {"limit": {"type": "integer", "default": 20}}},
+        input_schema={
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 20}},
+        },
     ),
     types.Tool(
         name="journal_get",
         description="Get journal entry",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {"entry_id": {"type": "string"}},
             "required": ["entry_id"],
@@ -624,7 +623,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="journal_search",
         description="Full-text search across journal entry content (Issue #15)",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Full-text search query"},
@@ -659,7 +658,7 @@ _TOOL_DEFINITIONS = [
             "Hard-delete a journal entry by entry_id (Issue #21). Requires "
             "confirm=True; in LORE_ENV=production also requires confirm_production=True."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "entry_id": {
@@ -683,7 +682,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="snapshot_config",
         description="Snapshot current config",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {"config_name": {"type": "string"}, "config_data": {"type": "object"}},
             "required": ["config_name", "config_data"],
@@ -693,7 +692,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_ingest_doc",
         description="Ingest single markdown file into KB with change detection",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "doc_path": {"type": "string", "description": "Absolute path to markdown file"},
@@ -734,7 +733,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_ingest_dir",
         description="Batch ingest directory of markdown files",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "dir_path": {"type": "string", "description": "Directory to scan"},
@@ -783,7 +782,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_sync_status",
         description="Check sync state between source docs and KB",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "dir_path": {
@@ -805,7 +804,7 @@ _TOOL_DEFINITIONS = [
             "changed). Idempotent: skips entries whose stored content_hash "
             "still matches. Requires LORE_SEMANTIC_SEARCH=true."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "batch_size": {
@@ -843,7 +842,7 @@ _TOOL_DEFINITIONS = [
             "Report embedding coverage: total entries, embedded count, missing "
             "count, current model, and per-model breakdown."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {},
         },
@@ -852,7 +851,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="mcp_index_scan",
         description="Scan all MCP servers and index their tools. By default, scans only configured servers (66% token savings).",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "triggered_by": {
@@ -871,7 +870,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="mcp_index_search",
         description="Search for MCP tools by description/capability",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query"},
@@ -887,7 +886,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="mcp_index_get_server",
         description="Get all tools for a specific MCP server",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "server_id": {"type": "string", "description": "Server ID (e.g., 'knowledge-mcp')"}
@@ -898,7 +897,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="mcp_index_get_tool",
         description="Get detailed information about a specific tool",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "tool_name": {"type": "string", "description": "Tool name (e.g., 'kb_search')"}
@@ -909,7 +908,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="mcp_index_rebuild",
         description="Force rebuild of entire MCP index (same as mcp_index_scan)",
-        inputSchema={"type": "object", "properties": {}},
+        input_schema={"type": "object", "properties": {}},
     ),
     # ================================================================
     # SEARCH TOOLS (consolidated from search-mcp)
@@ -917,7 +916,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="search_local",
         description="Search local files by content (lexical mode)",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query"},
@@ -938,7 +937,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="search_corpora",
         description="Search across corpus manifests (JSONL files)",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query"},
@@ -954,7 +953,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="search_transcripts",
         description="Search transcript segments from Whisper outputs",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query"},
@@ -971,7 +970,7 @@ _TOOL_DEFINITIONS = [
             "all available sources. For searching within a specific source only, use "
             "kb_search, search_local, search_transcripts, or search_corpora instead."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {"query": {"type": "string", "description": "Search query"}},
             "required": ["query"],
@@ -980,7 +979,7 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="deduplicate_results",
         description="Remove duplicate search results based on text similarity",
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "results": {
@@ -1003,7 +1002,7 @@ _TOOL_DEFINITIONS = [
             "transcript). The cluster count is determined by the data, not by a "
             "parameter — see Issue #22 for why num_clusters/n_clusters were removed."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "results": {
@@ -1029,7 +1028,7 @@ _TOOL_DEFINITIONS = [
             "left unchanged (cannot be reset to null). No effect unless "
             "LORE_HARD_NEGATIVE_MINING=true on a PostgreSQL backend."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query_id": {
@@ -1070,7 +1069,7 @@ _TOOL_DEFINITIONS = [
             "Read retrieval telemetry rows (issue #5). Selector precedence: "
             "query_id > session_id > topic > recent. Returns newest-first."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "query_id": {
@@ -1105,7 +1104,7 @@ _TOOL_DEFINITIONS = [
             "coverage, requery count, average score, oldest/newest timestamps. "
             "Optionally scoped by session_id and/or topic."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "session_id": {
@@ -1130,7 +1129,7 @@ _TOOL_DEFINITIONS = [
             "writing. Requires LORE_HARD_NEGATIVE_MINING=true on a PostgreSQL "
             "backend."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "since": {
@@ -1156,7 +1155,7 @@ _TOOL_DEFINITIONS = [
             "(explicit/behavioral/all), doc_id, or query_text_like. Returns pairs "
             "sorted by occurrence_count DESC."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "signal_type": {
@@ -1194,7 +1193,7 @@ _TOOL_DEFINITIONS = [
             "build_index=true to also create the HNSW index after backfill "
             "(runs CONCURRENTLY)."
         ),
-        inputSchema={
+        input_schema={
             "type": "object",
             "properties": {
                 "batch_size": {
@@ -1224,14 +1223,19 @@ _TOOL_DEFINITIONS = [
 ]
 
 
-@app.list_tools()
+# list_tools() / call_tool() are plain coroutines. They used to be registered
+# on a module-level mcp 1.x low-level Server ("app") via @app.list_tools()
+# and @app.call_tool(); that decorator API was removed in mcp 2.0 and the
+# low-level server was never on a runtime path (every entry point, including
+# python -m lore.server, serves through lore.server_fastmcp). They remain
+# as the in-process schema registry / dispatcher used by tests and tooling.
 async def list_tools() -> list[types.Tool]:
     """List all available tools."""
     return _TOOL_DEFINITIONS
 
 
 # Pre-built schema lookup table for O(1) access in call_tool().
-_TOOL_SCHEMA_MAP: dict[str, dict] = {t.name: t.inputSchema for t in _TOOL_DEFINITIONS}
+_TOOL_SCHEMA_MAP: dict[str, dict] = {t.name: t.input_schema for t in _TOOL_DEFINITIONS}
 
 
 def _get_tool_schema(name: str) -> dict:
@@ -1239,13 +1243,11 @@ def _get_tool_schema(name: str) -> dict:
     return _TOOL_SCHEMA_MAP.get(name, {})
 
 
-@app.call_tool(validate_input=False)
 async def call_tool(name: str, arguments: Any) -> list[types.TextContent]:
     """Route tool calls to handlers.
 
-    validate_input is disabled at the framework level so we can coerce
     JSON-stringified array/object values (a Claude Code serialization quirk)
-    before running jsonschema validation ourselves.
+    are coerced before jsonschema validation runs here.
     """
     try:
         # Coerce JSON-stringified arrays/objects, then validate
