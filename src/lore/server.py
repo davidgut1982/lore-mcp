@@ -4163,23 +4163,27 @@ def handle_mcp_index_search(query: str, category: str = None, limit: int = 20) -
         scanner = MCPIndexScanner(db)
         results = scanner.search_tools(query, category, limit)
 
-        # Auto re-index watchdog: if results are empty, check if index is stale
+        # Auto re-index watchdog: if results are empty, check if index is stale.
+        # Pointless when no servers path is configured: a scan would do nothing.
         re_index_triggered = False
-        if len(results) == 0:
+        if len(results) == 0 and scanner.servers_path is not None:
             # Query last scan time from mcp_index_versions
             try:
                 last_scan_result = (
                     db.table("mcp_index_versions")
-                    .select("scan_time")
-                    .order("scan_time", desc=True)
+                    .select("created_at")
+                    .order("created_at", desc=True)
                     .limit(1)
                     .execute()
                 )
 
                 if last_scan_result.data and len(last_scan_result.data) > 0:
-                    last_scan_time = datetime.fromisoformat(
-                        last_scan_result.data[0]["scan_time"].replace("Z", "+00:00")
-                    )
+                    # psycopg2 returns a datetime, Supabase an ISO string.
+                    last_scan_time = last_scan_result.data[0]["created_at"]
+                    if isinstance(last_scan_time, str):
+                        last_scan_time = datetime.fromisoformat(
+                            last_scan_time.replace("Z", "+00:00")
+                        )
                     time_since_scan = (
                         datetime.now(last_scan_time.tzinfo) - last_scan_time
                     ).total_seconds()

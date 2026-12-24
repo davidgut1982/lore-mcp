@@ -20,6 +20,13 @@ All notable changes to this project are documented here.
   binds, is kept off unless `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` is set, to
   match FastMCP 3 behaviour.
 
+### Fixed
+- `mcp_index_search` and `mcp_index_get_tool` always came back empty on
+  PostgreSQL, logging `column "mcp_servers" does not exist`: they used a
+  Supabase-only embedded select. The staleness check read a nonexistent
+  `scan_time` column (now `created_at`) and is skipped when
+  `LORE_MCP_SERVERS_PATH` is unset.
+
 ### Removed
 - `lore.server.app`, the unused mcp 1.x low-level `Server` instance (its
   decorator API no longer exists in mcp 2.x). `lore.server.list_tools()` and
