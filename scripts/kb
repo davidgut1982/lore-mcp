@@ -1,0 +1,158 @@
+#!/bin/bash
+# kb — Knowledge Base MCP client helper (ops bastion + Proxmox nodes)
+# Usage:
+#   kb search "query string"
+#   kb get kb_<id>
+#   kb list [topic]
+#   kb add  (interactive)
+#
+# Backend: knowledge-mcp:5555 (CT 121, 192.168.1.21)
+#
+# Endpoint selection is resolve-or-fallback (see the KB_URL block below):
+# an explicit KB_URL always wins; otherwise the hostname is tried FIRST so that a
+# future DNS or /etc/hosts fix takes precedence automatically; only if the
+# hostname does not resolve do we fall back to the literal IP.
+#
+# Why not just add the host to /etc/hosts on a Proxmox node: /etc/hosts there is
+# a PVE-managed config object (PVE::INotify register_file 'etchosts' +
+# write_etc_hosts), and the writer replaces the file wholesale -- there is no
+# sentinel-delimited block to append "outside" of. Any PVE write of etchosts
+# (hostname change, cluster edit, pvesh set /nodes/<n>/hosts) would silently
+# discard a hand-added entry. This script therefore does not depend on it.
+
+set -euo pipefail
+
+# Keep bare curl/jq/getent resolvable under a clean environment (env -i, cron,
+# systemd) where PATH may be unset or empty. An existing PATH is left untouched.
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+
+KB_HOST="${KB_HOST:-knowledge-mcp}"
+KB_PORT="${KB_PORT:-5555}"
+KB_FALLBACK_IP="${KB_FALLBACK_IP:-192.168.1.21}"
+
+if [ -n "${KB_URL:-}" ]; then
+    :   # explicit override wins, including a deliberately bad URL for testing
+elif getent hosts "$KB_HOST" >/dev/null 2>&1; then
+    KB_URL="http://${KB_HOST}:${KB_PORT}/mcp"
+else
+    KB_URL="http://${KB_FALLBACK_IP}:${KB_PORT}/mcp"
+fi
+
+die() {
+    printf 'kb: error: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<EOF
+kb — Knowledge Base helper (MCP @ $KB_URL)
+
+Commands:
+  kb search <query>       Search KB entries
+  kb get <kb_id>          Get full entry by ID
+  kb list [topic]         List entries (optionally filtered by topic)
+  kb add                  Add a new entry (interactive)
+  kb tools                List all available MCP tools on the KB server
+  kb help                 Show this message
+
+Examples:
+  kb search "disk space"
+  kb get kb_ed966f7ce3c8
+  kb list infrastructure
+EOF
+}
+
+# POST a JSON-RPC payload to $KB_URL and print the response body on stdout.
+# Accepts BOTH framings: plain synchronous JSON (what knowledge-mcp 0.6.0
+# returns) and SSE framing ("data: {...}"). The old unconditional
+# `sed -n 's/^data: //p'` silently discarded plain JSON, leaving jq with empty
+# input and every verb exiting 0 with no output. Any failure here is fatal and
+# reported on stderr — never a silent empty success.
+#   $1 = payload, $2 = curl --max-time seconds
+mcp_post() {
+    local payload="$1" timeout="$2" raw rc=0
+    raw=$(curl -sS --max-time "$timeout" -X POST "$KB_URL" \
+        -H "Content-Type: application/json" \
+        -d "$payload") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        die "HTTP POST to $KB_URL failed (curl exit $rc)"
+    fi
+    # Strip the SSE prefix only when it is actually present.
+    if printf '%s\n' "$raw" | grep -q '^data: '; then
+        raw=$(printf '%s\n' "$raw" | sed -n 's/^data: //p')
+    fi
+    if [ -z "$(printf '%s' "$raw" | tr -d '[:space:]')" ]; then
+        die "empty response from $KB_URL"
+    fi
+    if ! printf '%s\n' "$raw" | jq -e . >/dev/null 2>&1; then
+        die "unparseable (non-JSON) response from $KB_URL: $(printf '%s' "$raw" | head -c 200)"
+    fi
+    local err
+    err=$(printf '%s\n' "$raw" | jq -c 'if type == "object" and (.error // null) != null then .error else empty end')
+    if [ -n "$err" ]; then
+        die "server returned JSON-RPC error: $err"
+    fi
+    printf '%s\n' "$raw"
+}
+
+# Call an MCP tool and pretty-print the JSON document it returns.
+mcp_call() {
+    local method="$1" args="$2" payload response text
+    payload=$(jq -nc --arg m "$method" --argjson a "$args" \
+        '{jsonrpc:"2.0",method:"tools/call",params:{name:$m,arguments:$a},id:1}')
+    response=$(mcp_post "$payload" 30) || exit $?
+    text=$(printf '%s\n' "$response" | jq -r '.result.content[0].text // empty')
+    if [ -z "$text" ]; then
+        die "no tool result in response from $KB_URL: $(printf '%s' "$response" | head -c 200)"
+    fi
+    if ! printf '%s\n' "$text" | jq .; then
+        die "tool result was not valid JSON: $(printf '%s' "$text" | head -c 200)"
+    fi
+}
+
+case "${1:-}" in
+    search)
+        [ -z "${2:-}" ] && { echo "Usage: kb search <query>" >&2; exit 1; }
+        mcp_call kb_search "$(jq -nc --arg q "$2" '{query:$q}')"
+        ;;
+    get)
+        [ -z "${2:-}" ] && { echo "Usage: kb get <kb_id>" >&2; exit 1; }
+        mcp_call kb_get "$(jq -nc --arg id "$2" '{kb_id:$id}')"
+        ;;
+    list)
+        if [ -n "${2:-}" ]; then
+            mcp_call kb_list "$(jq -nc --arg t "$2" '{topic:$t}')"
+        else
+            mcp_call kb_list '{}'
+        fi
+        ;;
+    add)
+        echo "Topic: "; read -r topic
+        echo "Title: "; read -r title
+        echo "Tags (comma-separated): "; read -r tags_csv
+        echo "Content (end with EOF on its own line):"
+        content=""
+        while IFS= read -r line; do
+            [ "$line" = "EOF" ] && break
+            content+="$line"$'\n'
+        done
+        tags=$(echo "$tags_csv" | tr ',' '\n' | jq -R . | jq -sc .)
+        args=$(jq -nc --arg t "$topic" --arg ti "$title" --arg c "$content" --argjson tags "$tags" \
+            '{topic:$t,title:$ti,content:$c,tags:$tags}')
+        mcp_call kb_add "$args"
+        ;;
+    tools)
+        tools_response=$(mcp_post '{"jsonrpc":"2.0","method":"tools/list","id":1}' 10) || exit $?
+        if ! printf '%s\n' "$tools_response" | jq -e '.result.tools' >/dev/null 2>&1; then
+            die "no tool list in response from $KB_URL: $(printf '%s' "$tools_response" | head -c 200)"
+        fi
+        printf '%s\n' "$tools_response" | jq '.result.tools[] | {name, description}'
+        ;;
+    help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
