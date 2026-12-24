@@ -182,6 +182,114 @@ def test_search_full_output_is_pretty_json(fake_mcp: _FakeMCPServer) -> None:
     assert json.loads(proc.stdout)["data"]["count"] == BIG_RESULT_COUNT
 
 
+# jq 1.6 (e.g. on CT 130) does not die of SIGPIPE when the reader goes away:
+# it reports the EPIPE write error and exits 2. This fake jq reproduces that
+# exactly, independent of the host jq: it runs the real jq into a buffer, then
+# writes the buffer with SIGPIPE ignored and turns any write error into
+# jq's own message and exit status.
+_FAKE_JQ16 = """#!/bin/bash
+real_jq="$REAL_JQ"
+out=$(mktemp) err=$(mktemp)
+trap 'rm -f "$out" "$err"' EXIT
+"$real_jq" "$@" >"$out"
+rc=$?
+trap '' PIPE
+if ! cat "$out" 2>"$err"; then
+    case "$(cat "$err")" in
+        *"Broken pipe"*) reason="Broken pipe" ;;
+        *) reason="No space left on device" ;;
+    esac
+    echo "jq: error (at <stdin>:0): writing output failed: $reason" >&2
+    exit 2
+fi
+exit "$rc"
+"""
+
+
+@pytest.fixture
+def jq16_env(tmp_path: Path) -> dict[str, str]:
+    """PATH with a jq 1.6 stand-in (EPIPE -> exit 2 + 'Broken pipe') first."""
+    fake = tmp_path / "bin" / "jq"
+    fake.parent.mkdir()
+    fake.write_text(_FAKE_JQ16)
+    fake.chmod(0o755)
+    real_jq = shutil.which("jq")
+    assert real_jq is not None
+    return {
+        "PATH": f"{fake.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "REAL_JQ": real_jq,
+    }
+
+
+def _kb_piped_to_head(
+    server: _FakeMCPServer, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    # PIPESTATUS[0] is kb's own exit status; emit it on stderr for the assert.
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            'bash "$KB" search big | head -1; echo "KB_EXIT=${PIPESTATUS[0]}" >&2',
+        ],
+        capture_output=True,
+        text=True,
+        env={**_env(server), **env, "KB": str(KB_SCRIPT)},
+        timeout=20,
+    )
+
+
+def test_jq16_broken_pipe_is_not_an_error(
+    fake_mcp: _FakeMCPServer, jq16_env: dict[str, str]
+) -> None:
+    """jq 1.6 exits 2 with 'Broken pipe' under `| head -1`: still a success."""
+    proc = _kb_piped_to_head(fake_mcp, jq16_env)
+    assert proc.stdout == "{\n"
+    assert "failed to print JSON" not in proc.stderr
+    assert "kb: error" not in proc.stderr
+    assert "Broken pipe" not in proc.stderr
+    assert "KB_EXIT=0" in proc.stderr
+
+
+def test_jq16_full_output_still_succeeds(
+    fake_mcp: _FakeMCPServer, jq16_env: dict[str, str]
+) -> None:
+    proc = _run_kb(fake_mcp, "search", "big", extra_env=jq16_env)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert json.loads(proc.stdout)["data"]["count"] == BIG_RESULT_COUNT
+
+
+def test_jq16_dev_full_is_still_an_error(
+    fake_mcp: _FakeMCPServer, jq16_env: dict[str, str]
+) -> None:
+    """A real write failure (ENOSPC) under jq 1.6 must still be reported."""
+    proc = subprocess.run(
+        ["bash", "-c", 'bash "$KB" search big > /dev/full'],
+        capture_output=True,
+        text=True,
+        env={**_env(fake_mcp), **jq16_env, "KB": str(KB_SCRIPT)},
+        timeout=20,
+    )
+    assert proc.returncode == 1
+    assert "failed to print JSON (jq exit 2)" in proc.stderr
+    assert "No space left on device" in proc.stderr
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_dev_full_is_still_an_error(fake_mcp: _FakeMCPServer) -> None:
+    """With the host jq, writing to a full device is a real print failure."""
+    proc = subprocess.run(
+        ["bash", "-c", 'bash "$KB" search big > /dev/full'],
+        capture_output=True,
+        text=True,
+        env={**_env(fake_mcp), "KB": str(KB_SCRIPT)},
+        timeout=20,
+    )
+    assert proc.returncode == 1
+    assert "failed to print JSON" in proc.stderr
+    assert "No space left on device" in proc.stderr
+
+
 # --- Fix 2: ok == false exits non-zero, JSON still printed -------------------
 
 
