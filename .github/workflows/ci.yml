@@ -34,15 +34,15 @@ jobs:
           python -c "import importlib.metadata as m; v = m.version('mcp'); print('mcp', v, 'fastmcp', m.version('fastmcp')); assert v.split('.')[0] == '1', f'mcp {v} is not 1.x'"
 
 
-      - name: Pin Ruff to match pre-commit hook
-        # Pre-commit pins ruff at v0.1.8; pin CI to the same version so
-        # ruff format --check agrees with what pre-commit ran locally.
+      - name: Pin Ruff
+        # CI still pins ruff 0.1.8; pre-commit runs ruff 0.15.14 (check +
+        # format). pyproject keeps selectors 0.1.8 accepts. Aligning the two
+        # (and adding ruff format --check) is tracked in issue #55.
         run: pip install "ruff==0.1.8"
 
       - name: Lint with Ruff
-        # Lint all source trees. ruff format --check is intentionally omitted:
-        # the pre-commit hook (v0.1.8) only runs `ruff` (linting), not
-        # `ruff-format`, so there is no local formatter to stay in sync with.
+        # ruff format --check is omitted: 0.1.8 formats differently from the
+        # 0.15.14 formatter pre-commit uses (see issue #55).
         run: |
           ruff check src/ tests/
 
