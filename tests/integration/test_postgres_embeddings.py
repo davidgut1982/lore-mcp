@@ -79,9 +79,9 @@ def server_module():
     # handlers have a live client before any request is dispatched.
     s.db = s.get_db_client()
 
-    # Trigger the lazy connection so _init_schema can detect pgvector and
-    # create the kb_embeddings table. Without this the flags remain at their
-    # __init__ defaults (vec_extension_loaded=False).
+    # Connect up front so an unreachable DB skips the module cleanly. (Reading
+    # vec_extension_loaded also triggers _init_schema on its own now; see
+    # test_first_search_on_fresh_client_is_hybrid.)
     try:
         s.db._get_connection()
     except Exception as exc:  # noqa: BLE001
@@ -276,6 +276,43 @@ def test_hybrid_search_returns_rrf_score(server_module, cleanup_topic):
     assert resp["data"]["search_mode"] == "hybrid"
     assert "rrf_k" in resp["data"]
     assert any("rrf_score" in r for r in resp["data"]["results"])
+
+
+def test_first_search_on_fresh_client_is_hybrid(server_module, cleanup_topic, monkeypatch):
+    """Regression: the first kb_search after a restart must not degrade to FTS.
+
+    Unlike ``server_module`` (which pre-warms the connection), this swaps in a
+    brand-new client that has never connected, so the search is the first DB
+    call of the "process" - the exact post-restart state seen in production.
+    """
+    s = server_module
+    for title, content in [
+        ("Async basics", "asyncio coroutines event loop"),
+        ("Async gather", "asyncio gather tasks concurrently"),
+        ("Threads", "python threading GIL parallel"),
+    ]:
+        s.handle_kb_add(topic=cleanup_topic, title=title, content=content)
+
+    fresh = s.get_db_client()
+    assert fresh._conn is None  # nothing has touched the DB yet
+    monkeypatch.setattr(s, "db", fresh)
+    try:
+        resp = s.handle_kb_search(
+            query="asyncio event loop",
+            search_mode="hybrid",
+            topic=cleanup_topic,
+            top_k=2,
+        )
+    finally:
+        if fresh._conn is not None:
+            fresh._conn.close()
+
+    assert resp["ok"] is True, resp
+    data = resp["data"]
+    assert data["search_mode"] == "hybrid", data
+    assert "degraded" not in data, data
+    assert data["count"] == 2  # top_k honored (legacy path floored it at 50)
+    assert "(mode=hybrid)" in resp["message"]
 
 
 # ---------------------------------------------------------------------------

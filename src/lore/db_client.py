@@ -28,6 +28,7 @@ Usage:
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
@@ -134,33 +135,79 @@ class LocalPostgresClient:
 
         # Semantic search state (Phase 2 / Issue #6). Populated by _init_schema().
         # Mirrors the SqliteClient interface so lore.search can stay backend-agnostic.
-        self.vec_extension_loaded: bool = False
+        # pgvector_version / vector_type are only meaningful once
+        # vec_extension_loaded is True, and reading that flag runs init first.
+        self._vec_extension_loaded: bool = False
         self.pgvector_version: str | None = None
         self.vector_type: str = "vector"  # "halfvec" when pgvector >= 0.7, else "vector"
         self._schema_initialized: bool = False
+        # Serializes connect + _init_schema so concurrent first callers init once.
+        self._init_lock = threading.RLock()
 
         logger.info(f"LocalPostgresClient initialized for {database}@{host}:{port}")
 
+    @property
+    def vec_extension_loaded(self) -> bool:
+        """Whether pgvector + kb_embeddings are usable.
+
+        Reading this runs schema initialization first if it hasn't happened
+        yet. Callers such as handle_kb_search check the flag *before* making
+        any DB call, so on a fresh process the lazily-set value would always be
+        False and the first search would degrade to lexical FTS.
+        """
+        if not self._schema_initialized:
+            self.ensure_initialized()
+        return self._vec_extension_loaded
+
+    @vec_extension_loaded.setter
+    def vec_extension_loaded(self, value: bool) -> None:
+        self._vec_extension_loaded = value
+
+    def ensure_initialized(self) -> bool:
+        """Connect and run ``_init_schema`` once; never raises on DB errors.
+
+        Returns True if schema initialization has completed. On a connection
+        failure it logs and returns False; the next caller retries (lazy init).
+        """
+        if self._schema_initialized:
+            return True
+        # Hold the lock so a concurrent caller waits for an in-flight
+        # _init_schema instead of taking _get_connection's fast path and
+        # reading the not-yet-set flag.
+        with self._init_lock:
+            if self._schema_initialized:
+                return True
+            try:
+                self._get_connection()
+            except self._psycopg2.Error as exc:
+                logger.warning("PostgreSQL initialization deferred (connect failed): %s", exc)
+                return False
+            return self._schema_initialized
+
     def _get_connection(self):
         """Get or create database connection."""
-        if self._conn is None or self._conn.closed:
-            self._conn = self._psycopg2.connect(
-                host=self.host,
-                port=self.port,
-                database=self.database,
-                user=self.user,
-                password=self.password,
-            )
-            # Force UTF-8 decoding even when server_encoding is SQL_ASCII.
-            # Without this, psycopg2 uses ASCII and chokes on multi-byte chars (0xe2 etc).
-            self._conn.set_client_encoding("UTF8")
-            self._conn.autocommit = True
-            logger.debug("Created new PostgreSQL connection")
-            # Initialize semantic schema once per process (idempotent CREATE IF NOT EXISTS).
-            if not self._schema_initialized:
-                self._init_schema()
-                self._schema_initialized = True
-        return self._conn
+        conn = self._conn
+        if conn is not None and not conn.closed:
+            return conn
+        with self._init_lock:
+            if self._conn is None or self._conn.closed:
+                self._conn = self._psycopg2.connect(
+                    host=self.host,
+                    port=self.port,
+                    database=self.database,
+                    user=self.user,
+                    password=self.password,
+                )
+                # Force UTF-8 decoding even when server_encoding is SQL_ASCII.
+                # Without this, psycopg2 uses ASCII and chokes on multi-byte chars (0xe2 etc).
+                self._conn.set_client_encoding("UTF8")
+                self._conn.autocommit = True
+                logger.debug("Created new PostgreSQL connection")
+                # Initialize semantic schema once per process (idempotent CREATE IF NOT EXISTS).
+                if not self._schema_initialized:
+                    self._init_schema()
+                    self._schema_initialized = True
+            return self._conn
 
     def _init_schema(self) -> None:
         """Create kb_embeddings table for PostgreSQL semantic search.

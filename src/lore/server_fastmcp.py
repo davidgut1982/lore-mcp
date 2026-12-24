@@ -145,6 +145,18 @@ async def lore_lifespan(server: FastMCP):  # noqa: ANN201 - FastMCP lifespan sig
         logger.error("FATAL: database initialization failed: %s", exc)
         raise  # abort startup — do not run with db=None
 
+    # Eagerly connect + run schema init (PostgreSQL client is otherwise lazy) so
+    # capability flags like vec_extension_loaded are correct before the first
+    # request. A DB that is down at startup must not crash the server: log it
+    # and fall back to lazy init on first use.
+    ensure_initialized = getattr(_srv.db, "ensure_initialized", None)
+    if ensure_initialized is not None:
+        try:
+            if not ensure_initialized():
+                logger.warning("DB not reachable at startup; will initialize lazily")
+        except Exception as exc:  # noqa: BLE001 - never block startup on this
+            logger.warning("Eager DB initialization failed; will retry lazily: %s", exc)
+
     if _semantic_enabled():
         try:
             from lore.embeddings import get_embedder
