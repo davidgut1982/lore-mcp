@@ -202,6 +202,13 @@ HTTP auth is **opt-in** and off by default:
   (`LORE_API_KEY="new-key,old-key"`). Whitespace is trimmed, empty entries are
   ignored, and a token matching **any** key is accepted. Use this to rotate
   keys: add the new key, move clients over, then remove the old one.
+  Keys therefore **must not contain commas**, and leading/trailing whitespace
+  in each key is trimmed (generate keys with `openssl rand -hex 32`).
+- Health endpoints match exactly, with at most one trailing slash
+  (`/health/` is open, `/health//` and `//health` are not). A request with
+  more than one `Authorization` header is rejected. Websocket connections are
+  authenticated the same way (closed with code 1008 before accept in enforce
+  mode); any other non-HTTP ASGI scope is refused while keys are set.
 - **`LORE_API_AUTH_MODE`** controls what happens to a missing or invalid token
   when keys are set:
 
@@ -214,6 +221,14 @@ HTTP auth is **opt-in** and off by default:
 
   At startup Lore logs the effective mode and the number of keys, never the
   key values, e.g. `Lore HTTP auth: WARN (2 keys; ...)`.
+
+  Warn-mode log lines escape control characters in the method, path and
+  client address and cut the path at 200 characters, so a crafted URL cannot
+  forge extra log lines. The client address is the TCP peer:
+  `X-Forwarded-For` is deliberately ignored (it is client-controlled), so
+  **behind a reverse proxy every client shows up as the proxy's IP** and the
+  per-IP dedupe groups them together. Use the proxy's own access log to
+  identify individual clients during the warn phase.
 
 #### Rolling out auth without locking clients out
 
