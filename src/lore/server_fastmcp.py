@@ -61,7 +61,12 @@ from starlette.responses import JSONResponse
 from lore import __version__ as _PACKAGE_VERSION
 from lore import server as _srv
 from lore.db_client import get_db_client
-from lore.http_auth import BearerAuthMiddleware, auth_enabled, cors_config, warn_if_insecure_bind
+from lore.http_auth import (
+    BearerAuthMiddleware,
+    cors_config,
+    log_auth_startup,
+    warn_if_insecure_bind,
+)
 from lore.response import ErrorCodes, ResponseEnvelope
 
 logging.basicConfig(
@@ -1014,8 +1019,8 @@ def _build_http_middleware() -> list[Middleware]:
 
     CORS (outermost, with the allow_origins=["*"] + allow_credentials bug fixed
     via cors_config) followed by the opt-in bearer-auth gate. BearerAuthMiddleware
-    is a no-op unless LORE_API_KEY is set (P1-8), so the production Hermes -> Lore
-    path that sends no auth header keeps working unchanged.
+    is a no-op unless LORE_API_KEY is set (P1-8), so clients that send no auth
+    header keep working; LORE_API_AUTH_MODE=warn logs instead of rejecting.
     """
     return [
         Middleware(CORSMiddleware, **cors_config()),
@@ -1066,13 +1071,15 @@ def main() -> None:
     if args.host is not None or args.port is not None:
         host = args.host or "127.0.0.1"
         port = args.port or 5556
-        # Opt-in bearer auth (P1-8). Warn if exposing an open server on the LAN.
+        # Opt-in bearer auth (P1-8). Log the effective mode (key count, never
+        # key values) and warn if exposing an open/warn-mode server on the LAN.
+        auth_description = log_auth_startup()
         warn_if_insecure_bind(host)
         logger.info(
             "Starting Lore FastMCP HTTP server on %s:%s (auth %s)",
             host,
             port,
-            "ENABLED via LORE_API_KEY" if auth_enabled() else "DISABLED (open)",
+            auth_description,
         )
         # /stream — FastMCP native Streamable-HTTP transport (MCP spec 2025-03-26).
         #
