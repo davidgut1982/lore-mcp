@@ -30,6 +30,11 @@ All notable changes to this project are documented here.
   match FastMCP 3 behaviour.
 
 ### Fixed
+- `mcp_index_search` and `mcp_index_get_tool` always came back empty on
+  PostgreSQL, logging `column "mcp_servers" does not exist`: they used a
+  Supabase-only embedded select. The staleness check read a nonexistent
+  `scan_time` column (now `created_at`) and is skipped when
+  `LORE_MCP_SERVERS_PATH` is unset.
 - PostgreSQL full-text and hybrid `kb_search` scanned the whole table on every
   call (about 4.7 s for 30k entries). `idx_kb_search_simple` from migration 004
   uses a different regex literal than the query, so PostgreSQL could not use it.
