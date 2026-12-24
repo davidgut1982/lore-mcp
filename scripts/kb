@@ -29,7 +29,9 @@
 # 'Authorization: Bearer <key>'. A comma-separated list (the server-side
 # rotation format) is accepted; the first non-empty entry is used. The header
 # reaches curl on stdin (here-string), so the key never appears in the process
-# list. With neither variable set, no Authorization header is sent.
+# list. With neither variable set, no Authorization header is sent. xtrace is
+# suspended around every line that touches the key, so `bash -x kb ...` does
+# not print it.
 
 set -euo pipefail
 
@@ -40,6 +42,21 @@ export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 KB_HOST="${KB_HOST:-knowledge-mcp}"
 KB_PORT="${KB_PORT:-5555}"
 KB_FALLBACK_IP="${KB_FALLBACK_IP:-192.168.1.21}"
+
+# xtrace guard: `kb_xtrace_off` records whether -x was on and disables it
+# silently; `kb_xtrace_restore` turns it back on. Used around key handling.
+kb_xtrace_off() {
+    case $- in
+        *x*) KB_XTRACE_WAS_ON=1 ;;
+        *) KB_XTRACE_WAS_ON=0 ;;
+    esac
+    { set +x; } 2>/dev/null
+}
+kb_xtrace_restore() {
+    if [ "${KB_XTRACE_WAS_ON:-0}" = 1 ]; then
+        set -x
+    fi
+}
 
 # First non-empty, whitespace-trimmed entry of LORE_API_KEY, else KB_API_KEY.
 kb_api_key() {
@@ -54,8 +71,10 @@ kb_api_key() {
         fi
     done
 }
+{ kb_xtrace_off; } 2>/dev/null
 KB_AUTH_KEY="$(kb_api_key)"
 if [ -n "$KB_AUTH_KEY" ]; then KB_AUTH_STATE="key set"; else KB_AUTH_STATE="no key"; fi
+kb_xtrace_restore
 
 if [ -n "${KB_URL:-}" ]; then
     :   # explicit override wins, including a deliberately bad URL for testing
@@ -107,14 +126,18 @@ EOF
 mcp_post() {
     local payload="$1" timeout="$2" raw rc=0
     local auth_args=()
+    { kb_xtrace_off; } 2>/dev/null
     if [ -n "$KB_AUTH_KEY" ]; then
         # -H @- reads the header from stdin, keeping the key out of argv / ps.
         auth_args=(-H @-)
     fi
+    # ${arr[@]+"${arr[@]}"}: an empty array under `set -u` is an error on
+    # bash < 4.4; this form expands to nothing instead.
     raw=$(curl -sS --max-time "$timeout" -X POST "$KB_URL" \
         -H "Content-Type: application/json" \
-        "${auth_args[@]}" \
+        ${auth_args[@]+"${auth_args[@]}"} \
         -d "$payload" <<<"Authorization: Bearer $KB_AUTH_KEY") || rc=$?
+    kb_xtrace_restore
     if [ "$rc" -ne 0 ]; then
         die "HTTP POST to $KB_URL failed (curl exit $rc)"
     fi

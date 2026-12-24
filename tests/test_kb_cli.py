@@ -338,3 +338,27 @@ def test_help_documents_api_key(fake_mcp: _FakeMCPServer) -> None:
     proc = _run_kb(fake_mcp, "help")
     assert "LORE_API_KEY" in proc.stdout
     assert "KB_API_KEY" in proc.stdout
+
+
+def test_xtrace_does_not_print_key(fake_mcp: _FakeMCPServer) -> None:
+    """`bash -x kb ...` must not echo the key, and xtrace is restored after."""
+    proc = subprocess.run(
+        ["bash", "-x", str(KB_SCRIPT), "get", "kb_1"],
+        capture_output=True,
+        text=True,
+        env={**_env(fake_mcp), "LORE_API_KEY": "xtrace-secret"},
+        timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer xtrace-secret"]
+    assert "xtrace-secret" not in proc.stderr
+    # Tracing resumed after the key handling (later commands are traced).
+    assert "+ jq" in proc.stderr or "++ jq" in proc.stderr
+    assert "printf" in proc.stderr
+
+
+def test_no_key_empty_array_expansion_is_safe(fake_mcp: _FakeMCPServer) -> None:
+    """The no-key path must not depend on bash>=4.4 empty-array semantics."""
+    text = KB_SCRIPT.read_text()
+    assert '${auth_args[@]+"${auth_args[@]}"}' in text
+    assert '"${auth_args[@]}" \\' not in text
