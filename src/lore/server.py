@@ -1924,7 +1924,8 @@ def handle_kb_search(
     limit, in every mode and fallback. Matching ignores case and surrounding
     whitespace; entries with a NULL topic are kept. ANDed with ``topic``, so
     exclusion wins: a ``topic`` that is also excluded yields no results. None
-    (the default) or an empty list disables the filter.
+    (the default) or an empty list disables the filter; anything other than a
+    list of strings is an ``invalid_input`` error.
     """
     try:
         from lore import search as _search  # local import: tolerant of degraded envs
@@ -1965,7 +1966,17 @@ def handle_kb_search(
         if top_k_int < 1:
             return ResponseEnvelope.error(ErrorCodes.INVALID_INPUT, "top_k must be at least 1")
         top_k_int = min(200, top_k_int)
-        excluded = _search.normalize_exclude_topics(exclude_topics)
+        # A bare string would iterate as characters and silently filter nothing.
+        if exclude_topics is not None and not (
+            isinstance(exclude_topics, (list, tuple, set, frozenset))
+            and all(isinstance(t, str) for t in exclude_topics)
+        ):
+            return ResponseEnvelope.error(
+                ErrorCodes.INVALID_INPUT, "exclude_topics must be a list of strings"
+            )
+        excluded = (
+            _search.matching_topics(db.distinct_topics(), exclude_topics) if exclude_topics else []
+        )
 
         # Decide whether we can actually use the semantic/hybrid path.
         backend = os.getenv("DB_BACKEND", "").strip().lower()
