@@ -163,13 +163,25 @@ mcp_post() {
 }
 
 # Pretty-print JSON from stdin through jq filter $1 (default ".").
-# A reader that closes the pipe early (`kb ... | head -1`) kills jq with
-# SIGPIPE (exit 141); that is the caller's choice, not an error. Any other jq
-# failure is reported.
+# A reader that closes the pipe early (`kb ... | head -1`) is the caller's
+# choice, not an error. jq reports that in one of two ways:
+#   - killed by SIGPIPE: exit 141 (jq 1.7+ with default signal handling);
+#   - SIGPIPE not fatal: "writing output failed: Broken pipe" and exit 2
+#     (jq 1.6, e.g. on CT 130, or any jq started with SIGPIPE ignored).
+# Both are tolerated. Every other jq failure, including real write errors
+# such as a full disk ("No space left on device", also exit 2), is reported.
 print_json() {
-    local rc=0
-    jq "${1:-.}" || rc=$?
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 141 ]; then
+    local rc=0 err
+    # Capture jq's stderr to tell EPIPE from a real failure; its stdout still
+    # goes straight to ours via fd 3.
+    { err=$(jq "${1:-.}" 2>&1 >&3 3>&-); } 3>&1 || rc=$?
+    if [ "$rc" -eq 141 ] || { [ "$rc" -eq 2 ] && [[ "$err" == *"Broken pipe"* ]]; }; then
+        return 0
+    fi
+    if [ -n "$err" ]; then
+        printf '%s\n' "$err" >&2
+    fi
+    if [ "$rc" -ne 0 ]; then
         die "failed to print JSON (jq exit $rc)"
     fi
 }
