@@ -108,9 +108,7 @@ def cleanup_topic(server_module: ModuleType, test_topic: str) -> Iterator[str]:
         conn = s.db._get_connection()
         cursor = conn.cursor()
         try:
-            cursor.execute(
-                "DELETE FROM knowledge.kb_entries WHERE topic = %s", (test_topic,)
-            )
+            cursor.execute("DELETE FROM knowledge.kb_entries WHERE topic = %s", (test_topic,))
         finally:
             cursor.close()
     except Exception:  # noqa: BLE001
@@ -170,9 +168,7 @@ def test_trgm_index_exists(server_module: ModuleType) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_hybrid_fts_uses_gin_index(
-    server_module: ModuleType, cleanup_topic: str
-) -> None:
+def test_hybrid_fts_uses_gin_index(server_module: ModuleType, cleanup_topic: str) -> None:
     """EXPLAIN on the FTS query must use a Bitmap Index Scan, not a Seq Scan.
 
     The SQL mirrors ``search.fts_search_postgres`` exactly (combined English
@@ -189,8 +185,7 @@ def test_hybrid_fts_uses_gin_index(
             topic=cleanup_topic,
             title=f"Async topic {i}",
             content=(
-                f"asyncio coroutines event loop entry {i} "
-                "concurrency primitives gather task group"
+                f"asyncio coroutines event loop entry {i} concurrency primitives gather task group"
             ),
         )
         assert resp["ok"] is True, resp
@@ -222,9 +217,9 @@ def test_hybrid_fts_uses_gin_index(
         cursor.close()
 
     assert "Bitmap Index Scan" in plan, f"Expected GIN Bitmap Index Scan, got:\n{plan}"
-    assert (
-        "Seq Scan on kb_entries" not in plan
-    ), f"Planner fell back to a sequential scan despite the GIN index:\n{plan}"
+    assert "Seq Scan on kb_entries" not in plan, (
+        f"Planner fell back to a sequential scan despite the GIN index:\n{plan}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -232,9 +227,7 @@ def test_hybrid_fts_uses_gin_index(
 # ---------------------------------------------------------------------------
 
 
-def test_kb_get_batch_returns_batch(
-    server_module: ModuleType, cleanup_topic: str
-) -> None:
+def test_kb_get_batch_returns_batch(server_module: ModuleType, cleanup_topic: str) -> None:
     """kb_get_batch must return all requested entries with correct content.
 
     The handler returns ``entries`` as a list aligned to the input ``kb_ids``
@@ -277,8 +270,6 @@ def test_kb_get_batch_returns_batch(
     batch_m = s.handle_kb_get_batch(kb_ids=[kb_ids[0], unknown_id, kb_ids[1]])
     assert batch_m["ok"] is True, batch_m
     entries_m = batch_m["data"]["entries"]
-    assert (
-        len(entries_m) == 3
-    ), "batch result must preserve positional alignment for missing IDs"
+    assert len(entries_m) == 3, "batch result must preserve positional alignment for missing IDs"
     assert entries_m[1] is None, "unknown kb_id must produce None at its position"
     assert entries_m[0] is not None and entries_m[2] is not None
