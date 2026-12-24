@@ -732,9 +732,38 @@ class MCPIndexScanner:
 
         return -1
 
+    def _tools_with_server(self, status: str | None = None) -> list[dict]:
+        """Indexed tools with ``full_name`` and their server's name and status attached.
+
+        Joined here instead of with a PostgREST embedded select
+        (``mcp_servers(...)``), which only the Supabase client understands: the
+        PostgreSQL client sends it as SQL and fails with
+        ``column "mcp_servers" does not exist``.
+        """
+        query = self.db.table("mcp_servers").select("server_id, server_name, status")
+        if status:
+            query = query.eq("status", status)
+        servers = {s["server_id"]: s for s in query.execute().data}
+        if not servers:
+            return []
+
+        tools = self.db.table("mcp_tools").select("*").in_("server_id", list(servers)).execute()
+        return [
+            {
+                **tool,
+                "full_name": tool.get("full_name")
+                or f"mcp__{tool['server_id']}__{tool['tool_name']}",
+                "mcp_servers": {
+                    "server_name": servers[tool["server_id"]].get("server_name"),
+                    "status": servers[tool["server_id"]].get("status"),
+                },
+            }
+            for tool in tools.data
+        ]
+
     def search_tools(self, query: str, category: str = None, limit: int = 20) -> list[dict]:
         """
-        Search for tools using PostgreSQL full-text search.
+        Search active servers' tools by name and description (any term matches).
 
         Args:
             query: Search query
@@ -742,37 +771,19 @@ class MCPIndexScanner:
             limit: Maximum results to return
 
         Returns:
-            List of matching tools with relevance scores
+            List of matching tools
         """
         try:
-            # Use full-text search on search_vector column
-            # For now, using ILIKE as a fallback since Supabase client doesn't expose ts_rank easily
-            # Future: Use raw SQL for better full-text search with ranking
-
-            query_builder = (
-                self.db.table("mcp_tools")
-                .select("*, mcp_servers!inner(server_name, status)")
-                .eq("mcp_servers.status", "active")
-            )
-
-            # Build OR conditions for each search term
-            search_terms = query.lower().split()
-            if search_terms:
-                or_conditions = []
-                for term in search_terms:
-                    or_conditions.append(f"tool_name.ilike.%{term}%")
-                    or_conditions.append(f"description.ilike.%{term}%")
-
-                query_builder = query_builder.or_(",".join(or_conditions))
-
-            # Filter by category if provided
-            if category:
-                query_builder = query_builder.eq("category", category)
-
-            # Execute query
-            result = query_builder.limit(limit).execute()
-
-            return result.data
+            terms = query.lower().split()
+            matches = []
+            for tool in self._tools_with_server(status="active"):
+                text = f"{tool['tool_name']}\n{tool.get('description') or ''}".lower()
+                if terms and not any(term in text for term in terms):
+                    continue
+                if category and tool.get("category") != category:
+                    continue
+                matches.append(tool)
+            return matches[:limit]
 
         except Exception as e:
             logger.error(f"Error searching tools: {e}")
@@ -803,28 +814,13 @@ class MCPIndexScanner:
     def get_tool_details(self, tool_name: str) -> dict:
         """Get detailed information about a specific tool."""
         try:
-            # Try exact match on tool_name
-            result = (
-                self.db.table("mcp_tools")
-                .select("*, mcp_servers(server_name, status)")
-                .eq("tool_name", tool_name)
-                .execute()
-            )
-
-            if result.data:
-                return result.data[0]
-
-            # Try match on full_name
-            result = (
-                self.db.table("mcp_tools")
-                .select("*, mcp_servers(server_name, status)")
-                .ilike("full_name", f"%{tool_name}%")
-                .execute()
-            )
-
-            if result.data:
-                return result.data[0]
-
+            tools = self._tools_with_server()
+            for tool in tools:
+                if tool["tool_name"] == tool_name:
+                    return tool
+            for tool in tools:
+                if tool_name.lower() in tool["full_name"].lower():
+                    return tool
             return None
 
         except Exception as e:

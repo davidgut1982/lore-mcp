@@ -56,10 +56,7 @@ class _FakeQuery:
     def eq(self, *a, **k):
         return self
 
-    def ilike(self, *a, **k):
-        return self
-
-    def or_(self, *a, **k):
+    def in_(self, *a, **k):
         return self
 
     def limit(self, *a, **k):
@@ -563,16 +560,23 @@ def test_record_scan_version_returns_minus_one_on_error():
 
 
 def test_search_tools_returns_list():
-    fake_tools = [{"tool_id": "srv_alpha", "tool_name": "alpha"}]
+    fake_tools = [
+        {"server_id": "srv", "tool_name": "alpha", "description": None, "category": "x"},
+        {"server_id": "srv", "tool_name": "beta", "description": "Like ALPHA", "category": "y"},
+        {"server_id": "srv", "tool_name": "gamma", "description": "other", "category": "x"},
+    ]
     db = _FakeDb(
         {
             "mcp_tools": fake_tools,
-            "mcp_servers": [{"server_id": "srv", "status": "active"}],
+            "mcp_servers": [{"server_id": "srv", "server_name": "S", "status": "active"}],
         }
     )
     scanner = MCPIndexScanner(db)
     results = scanner.search_tools("alpha")
-    assert isinstance(results, list)
+    assert [r["tool_name"] for r in results] == ["alpha", "beta"]
+    assert results[0]["mcp_servers"] == {"server_name": "S", "status": "active"}
+    assert [r["tool_name"] for r in scanner.search_tools("alpha", category="y")] == ["beta"]
+    assert len(scanner.search_tools("alpha", limit=1)) == 1
 
 
 def test_get_server_tools_returns_dict():
@@ -594,11 +598,13 @@ def test_get_server_tools_returns_none_when_not_found():
 
 
 def test_get_tool_details_exact_match():
-    fake_tool = [{"tool_id": "srv_kb_search", "tool_name": "kb_search"}]
-    db = _FakeDb({"mcp_tools": fake_tool})
+    fake_tool = [{"server_id": "srv", "tool_name": "kb_search"}]
+    db = _FakeDb({"mcp_tools": fake_tool, "mcp_servers": [{"server_id": "srv"}]})
     scanner = MCPIndexScanner(db)
     result = scanner.get_tool_details("kb_search")
     assert result is not None
+    assert result["full_name"] == "mcp__srv__kb_search"
+    assert scanner.get_tool_details("mcp__srv__kb_search") == result
 
 
 def test_get_tool_details_returns_none_when_not_found():

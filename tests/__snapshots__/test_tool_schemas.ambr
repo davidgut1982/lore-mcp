@@ -1276,7 +1276,7 @@
 # ---
 # name: test_tool_schema_snapshot[kb_search]
   dict({
-    'description': 'Search knowledge base. Lexical FTS5 (or LIKE fallback) by default; set semantic=true / hybrid=true / search_mode=hybrid to use vector embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true). Results are re-ranked by a cross-encoder (LORE_RERANKER_ENABLED=true).',
+    'description': 'Search knowledge base. Lexical FTS5 (or LIKE fallback) by default; set semantic=true / hybrid=true / search_mode=hybrid to use vector embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true). Results are re-ranked by a cross-encoder (LORE_RERANKER_ENABLED=true). exclude_topics drops entries in those topics before top_k is applied (ignores case; wins over topic).',
     'inputSchema': dict({
       'additionalProperties': False,
       'properties': dict({
@@ -1284,6 +1284,20 @@
           'anyOf': list([
             dict({
               'type': 'string',
+            }),
+            dict({
+              'type': 'null',
+            }),
+          ]),
+          'default': None,
+        }),
+        'exclude_topics': dict({
+          'anyOf': list([
+            dict({
+              'items': dict({
+                'type': 'string',
+              }),
+              'type': 'array',
             }),
             dict({
               'type': 'null',
