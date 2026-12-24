@@ -706,3 +706,12 @@ def test_only_regular_key_files_are_read(
     assert results[fifo].stderr == f"kb: warning: cannot read {fifo}; no API key sent\n"
     assert results[link].stderr == results[Path("/dev/null")].stderr == ""
     assert fake_mcp.auth_headers == [None, f"Bearer {FILE_KEY}", None]
+
+
+def test_dash_key_file_does_not_read_stdin(fake_mcp: _FakeMCPServer) -> None:
+    stdin = "ops\nTitle\n\nLORE_API_KEY=from-stdin\nEOF\n"
+    proc = _run_kb(fake_mcp, "add", stdin=stdin, extra_env={"LORE_API_ENV_FILE": "-"})
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert _last_arguments(fake_mcp)["content"] == "LORE_API_KEY=from-stdin\n"
+    assert fake_mcp.auth_headers == [None]

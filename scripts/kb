@@ -92,6 +92,7 @@ kb_key_from_file() {
     local rest='[[:space:]]*([[:space:]]#.*)?$'
     local dquoted="^[[:space:]]*\"([^\"]*)\"$rest" squoted="^[[:space:]]*'([^']*)'$rest"
     [ "$file" != /dev/null ] || return 0
+    [ "$file" != - ] || file=./- # cat would read stdin
     # Regular files only: cat would hang on a FIFO.
     if [ -e "$file" ] && [ ! -f "$file" ]; then
         warn "cannot read $file; no API key sent"
