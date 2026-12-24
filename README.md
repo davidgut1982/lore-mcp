@@ -195,8 +195,59 @@ HTTP auth is **opt-in** and off by default:
 - **`LORE_API_KEY` set** → every HTTP/SSE request must include
   `Authorization: Bearer <key>`. Missing or wrong tokens get
   `401 {"error":"unauthorized"}` (token compared in constant time). Health
-  endpoints (`/health`, `/healthz`, `/`) stay open so liveness probes keep
-  working. **stdio mode is never affected** — it has no network surface.
+  endpoints (`/health`, `/healthz`, `/ready`, `/readyz`, `/`) stay open so
+  liveness probes keep working. **stdio mode is never affected** — it has no
+  network surface.
+- **Several keys:** `LORE_API_KEY` takes a comma-separated list
+  (`LORE_API_KEY="new-key,old-key"`). Whitespace is trimmed, empty entries are
+  ignored, and a token matching **any** key is accepted. Use this to rotate
+  keys: add the new key, move clients over, then remove the old one.
+  Keys therefore **must not contain commas**, and leading/trailing whitespace
+  in each key is trimmed (generate keys with `openssl rand -hex 32`).
+- Health endpoints match exactly, with at most one trailing slash
+  (`/health/` is open, `/health//` and `//health` are not). A request with
+  more than one `Authorization` header is rejected. Websocket connections are
+  authenticated the same way (closed with code 1008 before accept in enforce
+  mode); any other non-HTTP ASGI scope is refused while keys are set.
+- **`LORE_API_AUTH_MODE`** controls what happens to a missing or invalid token
+  when keys are set:
+
+  | `LORE_API_KEY` | `LORE_API_AUTH_MODE` | Missing / invalid token | Valid token |
+  |---|---|---|---|
+  | unset or blank | _(any)_ | allowed (open, as before) | allowed |
+  | set | unset, `enforce` | `401` + `WWW-Authenticate` | allowed |
+  | set | `warn` | allowed; `WARNING` logged with client IP, method, path and reason (`missing`/`invalid`), at most once per minute per IP+reason; the token is never logged | allowed, not logged |
+  | set | anything else | `401` (fails closed to `enforce`; startup warning) | allowed |
+
+  At startup Lore logs the effective mode and the number of keys, never the
+  key values, e.g. `Lore HTTP auth: WARN (2 keys; ...)`.
+
+  Warn-mode log lines escape control characters in the method, path and
+  client address and cut the path at 200 characters, so a crafted URL cannot
+  forge extra log lines. The client address is the TCP peer:
+  `X-Forwarded-For` is deliberately ignored (it is client-controlled), so
+  **behind a reverse proxy every client shows up as the proxy's IP** and the
+  per-IP dedupe groups them together. Use the proxy's own access log to
+  identify individual clients during the warn phase.
+
+#### Rolling out auth without locking clients out
+
+1. **Warn.** Generate a key and start the server with
+   `LORE_API_KEY=<key> LORE_API_AUTH_MODE=warn`. Nothing is rejected yet.
+2. **Migrate clients.** Give each client the key:
+   - MCP clients (`~/.mcp.json`): add the `Authorization` header shown below.
+   - `scripts/kb`: export `LORE_API_KEY` (or `KB_API_KEY`).
+   - Hermes lore plugin: set `lore_api_key` in `plugins/lore/config.json`, or
+     `LORE_API_KEY` in the Hermes environment.
+
+   Watch the server log for `LORE_API_AUTH_MODE=warn: missing API key from
+   <ip>` / `invalid API key from <ip>` lines and fix each client they name.
+3. **Enforce.** Once no warnings appear for a while, remove
+   `LORE_API_AUTH_MODE` (or set it to `enforce`) and restart. Unauthenticated
+   requests now get `401`.
+
+To rotate later, set `LORE_API_KEY="new,old"`, move clients to `new`, then drop
+`old`.
 
 The same rule applies to the HTTP entry point (`lore-mcp --host/--port`,
 which invokes the FastMCP server).
@@ -355,7 +406,8 @@ lore-mcp
 | `LATVIAN_LEARNING_ROOT` | _(unset)_ | Optional corpus root for `search_local`. Unset → that source is skipped. |
 | `LATVIAN_XTTS_ROOT` | _(unset)_ | Optional transcript root for `search_transcripts`. Unset → returns a clean "not configured" result. |
 | `INGEST_ROOT` | _(unset)_ | Optional corpora root for `search_corpora`. Unset → returns a clean "not configured" result. |
-| `LORE_API_KEY` | _(unset)_ | **Opt-in HTTP auth.** Set → require `Authorization: Bearer <key>` on HTTP/SSE requests (401 otherwise). Unset → HTTP is open (and a warning is logged on non-localhost binds). stdio is never affected. |
+| `LORE_API_KEY` | _(unset)_ | **Opt-in HTTP auth.** Comma-separated list of accepted keys. Set → require `Authorization: Bearer <key>` matching any key on HTTP/SSE requests (401 otherwise, unless `LORE_API_AUTH_MODE=warn`). Unset → HTTP is open (and a warning is logged on non-localhost binds). stdio is never affected. |
+| `LORE_API_AUTH_MODE` | `enforce` | `enforce` rejects missing/invalid tokens with 401. `warn` lets them through and logs a deduplicated WARNING (client IP, method, path, reason; never the token). Any other value fails closed to `enforce`. Ignored when `LORE_API_KEY` is unset. |
 | `LORE_CORS_ORIGINS` | `*` | Comma-separated CORS allow-list. `*` (default) disables credentials per the CORS spec; explicit origins enable credentialed CORS. |
 
 The deployment-specific search roots (`LATVIAN_LEARNING_ROOT`,

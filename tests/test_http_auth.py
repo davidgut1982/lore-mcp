@@ -57,6 +57,12 @@ def _build_app() -> Starlette:
     return Starlette(routes=routes, middleware=middleware)
 
 
+@pytest.fixture(autouse=True)
+def _clear_auth_mode(monkeypatch):
+    """Isolate every test from an ambient LORE_API_AUTH_MODE."""
+    monkeypatch.delenv("LORE_API_AUTH_MODE", raising=False)
+
+
 @pytest.fixture
 def client_no_key(monkeypatch):
     monkeypatch.delenv("LORE_API_KEY", raising=False)
@@ -74,20 +80,20 @@ def client_with_key(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_bearer_token_none_when_unset(monkeypatch):
+def test_api_keys_empty_when_unset(monkeypatch):
     monkeypatch.delenv("LORE_API_KEY", raising=False)
-    assert http_auth.bearer_token() is None
+    assert http_auth.api_keys() == ()
 
 
-def test_bearer_token_none_when_blank(monkeypatch):
+def test_api_keys_empty_when_blank(monkeypatch):
     """A whitespace-only key is treated as unset (open mode)."""
     monkeypatch.setenv("LORE_API_KEY", "   ")
-    assert http_auth.bearer_token() is None
+    assert http_auth.api_keys() == ()
 
 
-def test_bearer_token_value_when_set(monkeypatch):
+def test_api_keys_value_when_set(monkeypatch):
     monkeypatch.setenv("LORE_API_KEY", API_KEY)
-    assert http_auth.bearer_token() == API_KEY
+    assert http_auth.api_keys() == (API_KEY,)
 
 
 # ---------------------------------------------------------------------------

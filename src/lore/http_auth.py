@@ -6,15 +6,34 @@ Applied to the consolidated FastMCP HTTP surface (P1-3):
 
 Design (do NOT break existing deployments):
 
-  * Auth is OPT-IN. It is enforced ONLY when ``LORE_API_KEY`` is set to a
-    non-empty value. When unset, the HTTP surfaces behave exactly as before
-    (open) so the live Hermes -> Lore connection — which sends no auth header
-    today — keeps working.
-  * When set, requests must carry ``Authorization: Bearer <key>``; the token is
-    compared in constant time (``hmac.compare_digest``). Missing/wrong tokens
-    get a ``401`` with JSON body ``{"error": "unauthorized"}``.
+  * Auth is OPT-IN. It is active ONLY when ``LORE_API_KEY`` holds at least one
+    non-empty key. When unset, the HTTP surfaces behave exactly as before
+    (open) so clients that send no auth header keep working.
+  * ``LORE_API_KEY`` is a comma-separated list. Whitespace around entries is
+    trimmed and empty entries are ignored. A request is authorized if its token
+    matches ANY key, which allows rotation (add the new key, move clients,
+    drop the old key). Every key is compared in constant time
+    (``hmac.compare_digest``) and all keys are always checked.
+  * ``LORE_API_AUTH_MODE`` picks what happens to a missing/invalid token:
+
+      - ``enforce`` (default): ``401`` with JSON ``{"error": "unauthorized"}``
+        and ``WWW-Authenticate: Bearer realm="lore"``.
+      - ``warn``: the request passes through and a WARNING is logged with the
+        client IP, method, path and reason (``missing`` / ``invalid``). The
+        presented token is never logged. Logs are deduplicated to at most one
+        per (client IP, reason) per minute, with a suppressed count.
+
+    Any other value fails closed (treated as ``enforce``) and is reported by
+    :func:`log_auth_startup`. The mode is ignored when no keys are set.
   * Health/readiness endpoints are always exempt so liveness probes work even
-    when a key is configured.
+    when a key is configured (exact match, at most one trailing slash).
+  * Scope types: ``http`` and ``websocket`` are authenticated the same way
+    (Authorization header); an unauthorized websocket is closed before accept
+    with code 1008 in enforce mode. ``lifespan`` always passes through. Any
+    other scope type passes only when no keys are set and is dropped otherwise.
+  * More than one ``Authorization`` header is treated as invalid.
+  * Warn-mode log lines escape control characters in every request-derived
+    field and cap the path at 200 characters (no log injection).
   * stdio mode is unaffected (no network surface) — only the HTTP paths get the
     check.
 
@@ -29,6 +48,9 @@ from __future__ import annotations
 
 import hmac
 import logging
+import threading
+import time
+from collections.abc import Callable
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -46,49 +68,208 @@ _LOCAL_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", ""})
 
 _UNAUTHORIZED_BODY = b'{"error":"unauthorized"}'
 
+MODE_ENFORCE = "enforce"
+MODE_WARN = "warn"
+MODE_OFF = "off"  # effective mode when no keys are configured
+_VALID_MODES: frozenset[str] = frozenset({MODE_ENFORCE, MODE_WARN})
 
-def bearer_token() -> str | None:
-    """Return the configured ``LORE_API_KEY`` or ``None`` when auth is off.
+REASON_MISSING = "missing"
+REASON_INVALID = "invalid"
 
-    A whitespace-only value is treated as unset so an empty assignment in a
-    ``.env`` file does not silently enable auth with a blank key.
+# Warn-mode log dedupe window, per (client IP, reason).
+WARN_LOG_INTERVAL_S = 60.0
+# Cap on tracked (IP, reason) pairs so a scan from many IPs cannot grow memory
+# without bound; stale entries are pruned first, then the table is reset.
+_WARN_LIMITER_MAX_ENTRIES = 4096
+
+
+def api_keys() -> tuple[str, ...]:
+    """Return the configured ``LORE_API_KEY`` values (empty tuple = auth off).
+
+    The variable is a comma-separated list; entries are stripped and blanks
+    dropped, so a whitespace-only or ``","`` value does not enable auth with a
+    blank key.
     """
     raw = get_env("LORE_API_KEY", None)
     if raw is None:
-        return None
-    stripped = raw.strip()
-    return stripped or None
+        return ()
+    return tuple(k for k in (part.strip() for part in raw.split(",")) if k)
 
 
 def auth_enabled() -> bool:
-    """Whether bearer auth should be enforced (i.e. a key is configured)."""
-    return bearer_token() is not None
+    """Whether any API key is configured (auth is active in some mode)."""
+    return bool(api_keys())
+
+
+def _parse_mode() -> tuple[str, str | None]:
+    """Return ``(mode, invalid_raw)`` from ``LORE_API_AUTH_MODE``.
+
+    Unset/blank means ``enforce``. An unrecognised value fails closed to
+    ``enforce`` and is returned as ``invalid_raw`` so startup can warn about it.
+    """
+    raw = (get_env("LORE_API_AUTH_MODE", "") or "").strip()
+    if not raw:
+        return MODE_ENFORCE, None
+    mode = raw.lower()
+    if mode in _VALID_MODES:
+        return mode, None
+    return MODE_ENFORCE, raw
+
+
+def auth_mode() -> str:
+    """Effective auth mode: ``off`` (no keys), ``enforce`` or ``warn``."""
+    if not auth_enabled():
+        return MODE_OFF
+    return _parse_mode()[0]
+
+
+def describe_auth() -> str:
+    """One-line description of the effective auth config (never key values)."""
+    keys = api_keys()
+    if not keys:
+        return "DISABLED (open; LORE_API_KEY unset)"
+    n = len(keys)
+    plural = "key" if n == 1 else "keys"
+    if auth_mode() == MODE_WARN:
+        return f"WARN ({n} {plural}; unauthenticated requests are logged and allowed)"
+    return f"ENFORCE ({n} {plural})"
+
+
+def log_auth_startup() -> str:
+    """Log the effective auth mode at startup and return its description.
+
+    Also warns when ``LORE_API_AUTH_MODE`` is invalid (fail-closed to enforce)
+    or is set while no keys are configured (it then has no effect).
+    """
+    mode, invalid_raw = _parse_mode()
+    if invalid_raw is not None:
+        logger.warning(
+            "Invalid LORE_API_AUTH_MODE=%r (expected 'enforce' or 'warn'); "
+            "failing closed to 'enforce'.",
+            invalid_raw,
+        )
+    raw_mode_set = bool((get_env("LORE_API_AUTH_MODE", "") or "").strip())
+    if raw_mode_set and not auth_enabled():
+        logger.warning(
+            "LORE_API_AUTH_MODE is set but LORE_API_KEY is not: the mode has no "
+            "effect and HTTP stays open."
+        )
+    description = describe_auth()
+    logger.info("Lore HTTP auth: %s", description)
+    return description
 
 
 def _is_exempt(path: str) -> bool:
-    """Whether ``path`` is an always-open health/readiness endpoint."""
-    if path != "/":
-        path = path.rstrip("/")
-    return path in _EXEMPT_PATHS
+    """Whether ``path`` is an always-open health/readiness endpoint.
+
+    Exact match, allowing at most ONE trailing slash on non-root paths:
+    ``/health`` and ``/health/`` are exempt; ``/health//``, ``//health`` and
+    ``//`` are not.
+    """
+    if path in _EXEMPT_PATHS:
+        return True
+    if len(path) > 1 and path.endswith("/"):
+        trimmed = path[:-1]
+        return trimmed != "/" and trimmed in _EXEMPT_PATHS
+    return False
 
 
-def _token_matches(header_value: str | None, expected: str) -> bool:
-    """Constant-time check of an ``Authorization: Bearer <key>`` header."""
+# Control characters (C0, DEL, C1 NEL) and Unicode line/paragraph separators,
+# mapped to visible escapes so request-derived text can never start a new log
+# line or smuggle terminal control sequences.
+_LOG_ESCAPES: dict[int, str] = {
+    **{c: f"\\x{c:02x}" for c in range(0x20)},
+    0x09: "\\t",
+    0x0A: "\\n",
+    0x0D: "\\r",
+    0x7F: "\\x7f",
+    0x85: "\\x85",
+    0x2028: "\\u2028",
+    0x2029: "\\u2029",
+}
+_MAX_LOG_PATH = 200
+_MAX_LOG_FIELD = 64
+
+
+def _log_safe(value: object, limit: int = _MAX_LOG_FIELD) -> str:
+    """Escape control characters in request-derived text and cap its length."""
+    text = str(value).translate(_LOG_ESCAPES)
+    if len(text) > limit:
+        text = f"{text[:limit]}...[truncated {len(text) - limit} chars]"
+    return text
+
+
+def _check_token(header_value: str | None, keys: tuple[str, ...]) -> str | None:
+    """Validate an ``Authorization`` header against ``keys``.
+
+    Returns ``None`` when authorized, else the failure reason:
+    ``missing`` (no header) or ``invalid`` (wrong scheme, empty or wrong token).
+    """
     if not header_value:
-        return False
+        return REASON_MISSING
     parts = header_value.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
-        return False
+        return REASON_INVALID
     # RFC 6750: exactly one space between scheme and token; do NOT strip so
     # "Bearer  secret" (double space) is correctly rejected.
     presented = parts[1]
     if not presented:
-        return False
-    return hmac.compare_digest(presented, expected)
+        return REASON_INVALID
+    # Compare as bytes: compare_digest on str raises TypeError for non-ASCII
+    # input, which a latin-1-decoded header can contain. Check every key with
+    # no early exit so timing does not reveal which key (if any) matched.
+    presented_b = presented.encode("utf-8")
+    matched = False
+    for key in keys:
+        matched |= hmac.compare_digest(presented_b, key.encode("utf-8"))
+    return None if matched else REASON_INVALID
+
+
+class _WarnLogLimiter:
+    """Allow one log per (client IP, reason) per ``interval`` seconds.
+
+    Thread-safe; counts suppressed events so the next emitted line can report
+    how many were dropped.
+    """
+
+    def __init__(
+        self,
+        interval: float = WARN_LOG_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+        max_entries: int = _WARN_LIMITER_MAX_ENTRIES,
+    ) -> None:
+        self._interval = interval
+        self._clock = clock
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        # (ip, reason) -> [last_emit_time, suppressed_since_last_emit]
+        self._state: dict[tuple[str, str], list[float]] = {}
+
+    def should_log(self, ip: str, reason: str) -> tuple[bool, int]:
+        """Return ``(emit, suppressed_count)`` for this event."""
+        now = self._clock()
+        key = (ip, reason)
+        with self._lock:
+            entry = self._state.get(key)
+            if entry is not None and now - entry[0] < self._interval:
+                entry[1] += 1
+                return False, 0
+            suppressed = int(entry[1]) if entry is not None else 0
+            if entry is None and len(self._state) >= self._max_entries:
+                self._prune(now)
+            self._state[key] = [now, 0]
+            return True, suppressed
+
+    def _prune(self, now: float) -> None:
+        stale = [k for k, (t, _) in self._state.items() if now - t >= self._interval]
+        for k in stale:
+            del self._state[k]
+        if len(self._state) >= self._max_entries:
+            self._state.clear()
 
 
 class BearerAuthMiddleware:
-    """Pure-ASGI middleware enforcing opt-in bearer auth.
+    """Pure-ASGI middleware for opt-in bearer auth (enforce or warn mode).
 
     Implemented at the ASGI level (rather than as a Starlette
     ``BaseHTTPMiddleware``) so it composes cleanly with all three transports,
@@ -98,42 +279,108 @@ class BearerAuthMiddleware:
     a single env read per request and never alters behaviour.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, limiter: _WarnLogLimiter | None = None) -> None:
         self.app = app
+        self._limiter = limiter or _WarnLogLimiter()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # Only guard HTTP requests; pass websockets/lifespan straight through.
-        if scope["type"] != "http":
+        scope_type = scope["type"]
+        # Lifespan carries no request: always pass through untouched.
+        if scope_type == "lifespan":
             await self.app(scope, receive, send)
             return
 
-        expected = bearer_token()
-        if expected is None:
-            # Auth disabled — behave exactly as before (open).
+        keys = api_keys()
+        if not keys:
+            # Auth disabled — behave exactly as before (open), for every scope.
             await self.app(scope, receive, send)
             return
 
-        if _is_exempt(scope.get("path", "")):
+        if scope_type not in ("http", "websocket"):
+            # Unknown scope type with auth configured: fail closed.
+            logger.warning(
+                "Rejecting unsupported ASGI scope type %s (LORE_API_KEY is set)",
+                _log_safe(scope_type),
+            )
+            return
+
+        # Health/readiness exemption applies to plain HTTP only.
+        if scope_type == "http" and _is_exempt(scope.get("path", "")):
             await self.app(scope, receive, send)
             return
 
-        header_value = _extract_authorization(scope)
-        if _token_matches(header_value, expected):
+        reason = _check_token(_extract_authorization(scope), keys)
+        if reason is None:
             await self.app(scope, receive, send)
             return
 
-        await _send_unauthorized(send)
+        if auth_mode() == MODE_WARN:
+            self._log_warn(scope, reason)
+            await self.app(scope, receive, send)
+            return
+
+        if scope_type == "websocket":
+            await _close_websocket_policy_violation(receive, send)
+        else:
+            await _send_unauthorized(send)
+
+    def _log_warn(self, scope: Scope, reason: str) -> None:
+        """Log a warn-mode auth failure (deduped). Never logs the token.
+
+        Every request-derived field is escaped and length-capped so a crafted
+        path (e.g. ``/mcp%0AWARNING forged``) cannot forge extra log lines.
+        """
+        client = scope.get("client")
+        ip = _log_safe(client[0]) if client else "unknown"
+        emit, suppressed = self._limiter.should_log(ip, reason)
+        if not emit:
+            return
+        suffix = f" ({suppressed} similar suppressed)" if suppressed else ""
+        if scope["type"] == "websocket":
+            method = "WEBSOCKET"
+        else:
+            method = _log_safe(scope.get("method", "?"), 16)
+        logger.warning(
+            "LORE_API_AUTH_MODE=warn: %s API key from %s for %s %s; allowed "
+            "(would be rejected under enforce)%s",
+            reason,
+            ip,
+            method,
+            _log_safe(scope.get("path", ""), _MAX_LOG_PATH),
+            suffix,
+        )
+
+
+# Sentinel for a request carrying more than one Authorization header.
+_AMBIGUOUS_AUTH = "\x00ambiguous"
 
 
 def _extract_authorization(scope: Scope) -> str | None:
-    """Pull the ``Authorization`` header value out of an ASGI scope."""
-    for name, value in scope.get("headers", []):
-        if name == b"authorization":
-            try:
-                return value.decode("latin-1")
-            except UnicodeDecodeError:
-                return None
-    return None
+    """Pull the ``Authorization`` header value out of an ASGI scope.
+
+    More than one Authorization header is ambiguous (which one wins depends on
+    the proxy), so it is returned as a value that never matches a key.
+    """
+    values = [value for name, value in scope.get("headers", []) if name == b"authorization"]
+    if not values:
+        return None
+    if len(values) > 1:
+        return _AMBIGUOUS_AUTH
+    try:
+        return str(values[0].decode("latin-1"))
+    except UnicodeDecodeError:  # pragma: no cover - latin-1 decodes any byte
+        return None
+
+
+async def _close_websocket_policy_violation(receive: Receive, send: Send) -> None:
+    """Reject a websocket handshake before accept with close code 1008.
+
+    Consumes the initial ``websocket.connect`` event first, as the ASGI spec
+    expects, then closes; servers turn a pre-accept close into an HTTP 403.
+    """
+    message = await receive()
+    if message.get("type") == "websocket.connect":
+        await send({"type": "websocket.close", "code": 1008})
 
 
 async def _send_unauthorized(send: Send) -> None:
@@ -177,15 +424,24 @@ def cors_config() -> dict:
 
 
 def warn_if_insecure_bind(host: str | None) -> bool:
-    """Warn (and return True) if binding to a non-local host without a key.
+    """Warn (and return True) if binding to a non-local host without enforced auth.
 
-    Helps operators notice that an open Lore is now reachable on the LAN. Does
-    nothing when a key is configured or when bound to a loopback address.
+    Helps operators notice that an open (or warn-mode) Lore is reachable on the
+    LAN. Does nothing in enforce mode or when bound to a loopback address.
     """
-    if auth_enabled():
+    mode = auth_mode()
+    if mode == MODE_ENFORCE:
         return False
     if (host or "").strip() in _LOCAL_HOSTS:
         return False
+    if mode == MODE_WARN:
+        logger.warning(
+            "Lore HTTP is binding to non-localhost host %r with LORE_API_AUTH_MODE=warn: "
+            "requests without a valid key are logged but NOT rejected. Switch to "
+            "LORE_API_AUTH_MODE=enforce once all clients send the key.",
+            host,
+        )
+        return True
     logger.warning(
         "Lore HTTP is binding to non-localhost host %r WITHOUT LORE_API_KEY set: "
         "the server is reachable on your network with NO authentication. "
