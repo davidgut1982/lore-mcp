@@ -29,6 +29,15 @@ All notable changes to this project are documented here.
   binds, is kept off unless `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` is set, to
   match FastMCP 3 behaviour.
 
+### Fixed
+- PostgreSQL full-text and hybrid `kb_search` scanned the whole table on every
+  call (about 4.7 s for 30k entries). `idx_kb_search_simple` from migration 004
+  uses a different regex literal than the query, so PostgreSQL could not use it.
+  Migration 013 replaces it with `idx_kb_search_simple_sep`. Matches and scores
+  are unchanged, but which of several equally scored entries make the top N can
+  differ. Apply it before upgrading and do not (re)start Lore while it runs; see
+  the instructions in the migration file.
+
 ### Removed
 - `lore.server.app`, the unused mcp 1.x low-level `Server` instance (its
   decorator API no longer exists in mcp 2.x). `lore.server.list_tools()` and

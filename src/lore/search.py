@@ -276,6 +276,19 @@ def _pg_format_vector_literal(vector: list[float]) -> str:
     return "[" + ",".join(repr(float(x)) for x in vector) + "]"
 
 
+# Simple-config tsvector with technical separators (dot, comma, slash, backslash,
+# colon, underscore, hyphen) split into words (Issue #10). Shared with the index
+# DDL in lore.db_client: PostgreSQL uses an expression index only when the query
+# repeats its expression exactly, down to the regex literal, and otherwise scans
+# the whole table.
+KB_FTS_SEPARATORS_SQL = r"'[.,/\\:_-]'"
+KB_FTS_SIMPLE_EXPR = (
+    "to_tsvector('simple', regexp_replace("
+    "coalesce(title,'') || ' ' || coalesce(content,''), "
+    f"{KB_FTS_SEPARATORS_SQL}, ' ', 'g'))"
+)
+
+
 def fts_search_postgres(
     db_client: Any,
     query: str,
@@ -285,9 +298,10 @@ def fts_search_postgres(
 ) -> list[dict[str, Any]]:
     """PostgreSQL full-text search using ``websearch_to_tsquery`` and ``ts_rank_cd``.
 
-    Uses the pre-existing ``idx_kb_search`` GIN index on
-    ``to_tsvector('english', title || ' ' || content)``. Returns rows ordered
-    by descending rank (higher = better).
+    Needs both ``idx_kb_entries_fts_english_combined`` and
+    ``idx_kb_search_simple_sep``: if either side of the OR has no matching index,
+    PostgreSQL scans the whole table. Returns rows ordered by descending rank
+    (higher = better).
     """
     try:
         conn = db_client._get_connection()
@@ -310,11 +324,8 @@ def fts_search_postgres(
         "WHERE ("
         "    to_tsvector('english', coalesce(title,'') || ' ' || coalesce(content,'')) "
         "    @@ websearch_to_tsquery('english', %s) "
-        "    OR to_tsvector('simple', regexp_replace("
-        "               coalesce(title,'') || ' ' || coalesce(content,''),"
-        "               '[.,/\\\\:_-]', ' ', 'g')) "
-        "       @@ plainto_tsquery('simple', regexp_replace(%s,"
-        "               '[.,/\\\\:_-]', ' ', 'g'))"
+        f"    OR {KB_FTS_SIMPLE_EXPR} "
+        f"       @@ plainto_tsquery('simple', regexp_replace(%s, {KB_FTS_SEPARATORS_SQL}, ' ', 'g'))"
         ")"
     )
     params: list[Any] = [query, query, query]
