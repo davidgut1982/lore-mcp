@@ -377,7 +377,7 @@ def test_exclude_topics_vector_search_is_not_starved_by_hnsw(server_module, crow
         cursor.execute(indexable, params)
         assert len(cursor.fetchall()) < 5  # the failure mode being guarded against
 
-        rows = search.vector_search_postgres(db, query, None, 5, [noise.upper()])
+        rows = search.vector_search_postgres(db, query, None, 5, [noise])
     finally:
         cursor.execute("RESET enable_seqscan; RESET enable_sort; RESET hnsw.ef_search")
         cursor.close()
@@ -398,6 +398,31 @@ def test_exclude_topics_applies_before_limit(server_module, crowded_topics, monk
     assert conflict["data"]["results"] == []
 
 
+@pytest.mark.parametrize("semantic", ["true", "false"])
+@pytest.mark.parametrize(("prefix", "suffix"), [("É", ""), ("", "\xa0")])
+def test_exclude_topics_is_unicode_aware(
+    server_module, cleanup_topic, monkeypatch, semantic, prefix, suffix
+):
+    """Holds for any database locale: C-locale lower() only handles ASCII."""
+    s = server_module
+    stored = f"{prefix}{cleanup_topic}{suffix}"
+    s.handle_kb_add(topic=cleanup_topic, title="quokka", content="quokka")
+    s.handle_kb_add(topic=stored, title="quokka", content="quokka")
+    monkeypatch.setenv("LORE_SEMANTIC_SEARCH", semantic)
+    try:
+        resp = s.handle_kb_search(
+            "quokka", search_mode="hybrid", exclude_topics=[stored.strip().lower()]
+        )
+        topics = {r["topic"] for r in resp["data"]["results"]}
+        assert stored not in topics
+        # The NBSP variant normalises to cleanup_topic itself, so both go.
+        assert (cleanup_topic in topics) is bool(prefix)
+    finally:
+        cursor = s.db._get_connection().cursor()
+        cursor.execute("DELETE FROM knowledge.kb_entries WHERE topic = %s", (stored,))
+        cursor.close()
+
+
 def test_exclude_topics_lexical_fallback(server_module, crowded_topics, monkeypatch):
     noise, curated = crowded_topics
     monkeypatch.setenv("LORE_SEMANTIC_SEARCH", "false")
@@ -414,8 +439,7 @@ def test_exclude_topics_condition_keeps_null_topics(server_module):
     cursor = server_module.db._get_connection().cursor()
     try:
         cursor.execute(
-            "SELECT topic FROM (VALUES (NULL), ('keep'), (E' Noise\\t'), ('noise')) AS t(topic) "
-            f"WHERE {condition}",
+            f"SELECT topic FROM (VALUES (NULL), ('keep'), ('noise')) AS t(topic) WHERE {condition}",
             params,
         )
         assert [r[0] for r in cursor.fetchall()] == [None, "keep"]

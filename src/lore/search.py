@@ -99,31 +99,30 @@ def reciprocal_rank_fusion(
 # Topic exclusion
 # ---------------------------------------------------------------------------
 
-# Whitespace trimmed from topics in SQL; the ASCII set Python's str.strip() removes.
-_TOPIC_WHITESPACE = " \t\n\r\x0b\x0c"
 
+def matching_topics(stored: Iterable[str | None], exclude_topics: Iterable[str]) -> list[str]:
+    """The ``stored`` topics named by ``exclude_topics``, exactly as stored.
 
-def normalize_exclude_topics(topics: Iterable[str] | None) -> list[str]:
-    """Trim, lowercase and dedupe ``exclude_topics``; blank entries are dropped."""
-    return list(dict.fromkeys(t.strip().lower() for t in topics or () if t.strip()))
+    Matching ignores case and surrounding whitespace. It is done here rather
+    than in SQL because SQLite's ``lower()``, and PostgreSQL's under a C locale,
+    only handle ASCII. Blank names and NULL topics match nothing.
+    """
+    wanted = {name for t in exclude_topics if (name := t.strip().lower())}
+    return [t for t in stored if t is not None and t.strip().lower() in wanted]
 
 
 def exclude_topics_sql(
-    column: str, exclude_topics: Iterable[str], placeholder: str
+    column: str, exclude_topics: Sequence[str], placeholder: str
 ) -> tuple[str, list[str]]:
     """Parameterised condition (and its params) dropping rows in ``exclude_topics``.
 
-    Matching ignores case and surrounding whitespace. Rows whose topic is NULL
-    are in no excluded topic, so they are kept (a bare ``NOT IN`` would drop
-    them). ``placeholder`` is ``%s`` (psycopg2) or ``?`` (sqlite3); ``trim(x, y)``
-    works in both databases. ``column`` must be a trusted identifier.
+    ``exclude_topics`` is a non-empty list of exact stored topics (see
+    :func:`matching_topics`). Rows whose topic is NULL are kept; a bare
+    ``NOT IN`` would drop them. ``placeholder`` is ``%s`` (psycopg2) or ``?``
+    (sqlite3). ``column`` must be a trusted identifier.
     """
-    topics = normalize_exclude_topics(exclude_topics)
-    if not topics:
-        return "TRUE", []
-    marks = ", ".join([placeholder] * len(topics))
-    condition = f"({column} IS NULL OR lower(trim({column}, {placeholder})) NOT IN ({marks}))"
-    return condition, [_TOPIC_WHITESPACE, *topics]
+    marks = ", ".join([placeholder] * len(exclude_topics))
+    return f"({column} IS NULL OR {column} NOT IN ({marks}))", list(exclude_topics)
 
 
 # ---------------------------------------------------------------------------
@@ -391,7 +390,8 @@ def vector_search_postgres(
         # HNSW filters after the index scan: when the nearest neighbours are all
         # excluded it returns few or no rows, and iterative scans still stop at
         # hnsw.max_scan_tuples. "+ 0" makes the expression unindexable, which
-        # forces an exact scan (about 30 ms for 30k rows of 384 dimensions).
+        # forces an exact scan (median about 56 ms for 30k halfvec(384) rows; the
+        # cost grows linearly with the table).
         order_by = f"({order_by}) + 0"
     sql += f" ORDER BY {order_by} LIMIT %s"
     params.append(int(limit))
@@ -432,7 +432,7 @@ def hybrid_search_postgres(
         search_mode: ``"fts"``, ``"semantic"``, or ``"hybrid"``.
         encode_query: Callable returning the query embedding, or None when no
             embedder is available (forces ``fts`` even if ``hybrid`` requested).
-        exclude_topics: Topics dropped inside each branch's SQL, before its LIMIT.
+        exclude_topics: Exact stored topics dropped in each branch's SQL, before its LIMIT.
     """
     try:
         conn = db_client._get_connection()
@@ -539,7 +539,7 @@ def hybrid_search_sqlite(
         search_mode: ``"fts"``, ``"semantic"``, or ``"hybrid"``.
         encode_query: Callable returning the query embedding, or None if the
             caller couldn't load the embedder. Permits in-mode fallback.
-        exclude_topics: Topics dropped inside each branch's SQL, before its LIMIT.
+        exclude_topics: Exact stored topics dropped in each branch's SQL, before its LIMIT.
 
     Returns: list of result dicts (kb_id + metadata + ranking score).
     """

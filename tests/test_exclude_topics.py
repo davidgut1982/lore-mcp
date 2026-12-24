@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 
 import lore.search as srch
 import lore.server as srv
-from lore.db_client import SqliteClient, SupabaseTableWrapper
+from lore.db_client import SqliteClient, SupabaseWrapper
 
 NOISE = "hermes-conversations"
 CURATED = {"kb_c0", "kb_c1", "kb_c2"}
@@ -25,34 +25,30 @@ CURATED = {"kb_c0", "kb_c1", "kb_c2"}
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("topics", "expected"),
-    [
-        (None, []),
-        ([], []),
-        (["", "  "], []),
-        ([" Hermes-Conversations ", NOISE, "B"], [NOISE, "b"]),
-    ],
-)
-def test_normalize_exclude_topics(topics, expected):
-    assert srch.normalize_exclude_topics(topics) == expected
+@pytest.mark.parametrize("exclude", [[NOISE], [" HERMES-conversations\t", "other"]])
+def test_matching_topics_ignores_case_and_whitespace(exclude):
+    kept = [None, "", "homelab", "hermes-conversations-2"]
+    dropped = [NOISE, "Hermes-Conversations", f" {NOISE}\t", f"\r\n{NOISE}\x0b\x0c\xa0"]
+    assert srch.matching_topics(kept + dropped, exclude) == dropped
 
 
-def test_condition_ignores_case_and_whitespace_and_keeps_null():
+def test_matching_topics_blank_names_match_nothing():
+    assert srch.matching_topics([None, "", " ", "a"], ["", "  "]) == []
+
+
+def test_condition_keeps_null_topics():
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE t (topic TEXT)")
-    kept = [None, "", "homelab", "hermes-conversations-2"]
-    dropped = [NOISE, "Hermes-Conversations", f" {NOISE}\t", f"\r\n{NOISE}\x0b\x0c"]
-    conn.executemany("INSERT INTO t VALUES (?)", [(t,) for t in kept + dropped])
-    condition, params = srch.exclude_topics_sql("topic", [NOISE], "?")
+    conn.executemany("INSERT INTO t VALUES (?)", [(None,), ("keep",), ("a",), ("b",)])
+    condition, params = srch.exclude_topics_sql("topic", ["a", "b"], "?")
     rows = conn.execute(f"SELECT topic FROM t WHERE {condition}", params).fetchall()
-    assert [r[0] for r in rows] == kept
+    assert [r[0] for r in rows] == [None, "keep"]
 
 
 def test_condition_binds_values_as_parameters():
     evil = "x') OR 1=1 --"
     condition, params = srch.exclude_topics_sql("topic", [evil], "%s")
-    assert evil.lower() in params
+    assert params == [evil]
     assert "1=1" not in condition
 
 
@@ -127,7 +123,7 @@ def test_vector_paths_exclude_before_limit(crowded_db, monkeypatch, mode):
 def test_vector_branch_alone_fills_k_after_exclusion(crowded_db, monkeypatch):
     # Called directly so the FTS branch of hybrid cannot mask an underfilled result.
     _enable_vectors(crowded_db, monkeypatch)
-    rows = srch.vector_search_sqlite(crowded_db, _vector(1.0), None, 3, [NOISE])
+    rows = srch.vector_search_sqlite(crowded_db, _vector(1.0), None, 3, [NOISE.title()])
     assert _ids(rows) == CURATED
 
 
@@ -161,6 +157,51 @@ def test_empty_exclusion_changes_nothing(crowded_db, empty):
     plain = srv.handle_kb_search("backup", search_mode="fts", top_k=5)
     resp = srv.handle_kb_search("backup", search_mode="fts", top_k=5, exclude_topics=empty)
     assert resp["data"]["results"] == plain["data"]["results"]
+
+
+def _add(client, kb_id, topic):
+    conn = client._get_connection()
+    conn.execute(
+        "INSERT INTO knowledge_kb_entries (kb_id, topic, title, content) VALUES (?, ?, ?, ?)",
+        (kb_id, topic, "zebrafish", "zebrafish"),
+    )
+    if client.vec_extension_loaded:
+        import sqlite_vec
+
+        conn.execute(
+            "INSERT INTO knowledge_kb_vec_embeddings (kb_id, embedding) VALUES (?, ?)",
+            (kb_id, sqlite_vec.serialize_float32(_vector(1.0))),
+        )
+    conn.commit()
+
+
+@pytest.mark.parametrize("mode", ["fts", "hybrid", "degraded"])
+@pytest.mark.parametrize(
+    ("stored", "excluded"),
+    [("Étude", "Étude"), ("Étude", "étude"), ("étude", "ÉTUDE"), ("Noise\xa0", "noise")],
+)
+def test_matching_is_unicode_aware(crowded_db, monkeypatch, mode, stored, excluded):
+    if mode == "hybrid":
+        _enable_vectors(crowded_db, monkeypatch)
+    _add(crowded_db, "kb_u", stored)
+    _add(crowded_db, "kb_keep", "etude")
+    resp = srv.handle_kb_search(
+        "zebrafish",
+        search_mode="fts" if mode == "fts" else "hybrid",
+        exclude_topics=[excluded, NOISE],
+    )
+    assert resp["data"].get("degraded", False) is (mode == "degraded")
+    ids = _ids(resp["data"]["results"])
+    assert "kb_keep" in ids
+    assert "kb_u" not in ids
+
+
+@pytest.mark.parametrize("invalid", [NOISE, "", [None], [1], [NOISE, None], 5, {"a": 1}])
+def test_invalid_exclude_topics_is_a_validation_error(crowded_db, invalid):
+    resp = srv.handle_kb_search("backup", search_mode="fts", exclude_topics=invalid)
+    assert resp["ok"] is False
+    assert resp["error"] == "invalid_input"
+    assert "exclude_topics" in resp["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -200,23 +241,12 @@ def test_postgres_vector_sql_keeps_index_unless_excluding():
     assert plain_sql.endswith("WHERE TRUE ORDER BY em.embedding <=> q.qvec LIMIT %s")
     assert plain_params == ["[0.1]", 5]
     assert sql.endswith("ORDER BY (em.embedding <=> q.qvec) + 0 LIMIT %s")
-    assert params == ["[0.1]", "t", srch._TOPIC_WHITESPACE, NOISE, 5]
+    assert params == ["[0.1]", "t", NOISE, 5]
 
 
 def test_supabase_errors_instead_of_returning_unfiltered_rows(monkeypatch):
-    class _Query:
-        def select(self, *_a, **_k):
-            return self
-
-        def execute(self):  # pragma: no cover - must not be reached
-            raise AssertionError("query ran without the exclusion")
-
-    class _Db:
-        def table(self, _name):
-            return SupabaseTableWrapper(_Query())
-
     monkeypatch.setenv("DB_BACKEND", "supabase")
-    monkeypatch.setattr(srv, "db", _Db())
+    monkeypatch.setattr(srv, "db", SupabaseWrapper.__new__(SupabaseWrapper))
     resp = srv.handle_kb_search("backup", exclude_topics=[NOISE])
     assert resp["ok"] is False
     assert "not supported on the Supabase backend" in resp["message"]
