@@ -29,9 +29,15 @@
 # 'Authorization: Bearer <key>'. A comma-separated list (the server-side
 # rotation format) is accepted; the first non-empty entry is used. The header
 # reaches curl on stdin (here-string), so the key never appears in the process
-# list. With neither variable set, no Authorization header is sent. xtrace is
-# suspended around every line that touches the key, so `bash -x kb ...` does
-# not print it.
+# list. xtrace is suspended around every line that touches the key, so
+# `bash -x kb ...` does not print it.
+#
+# With no key in the environment, LORE_API_KEY is read from /etc/lore/api.env
+# (or $LORE_API_ENV_FILE), so cron and systemd need no shell setup. The file is
+# parsed, never sourced. Its key is only sent when the final URL is exactly a
+# built-in default or the LORE_MCP_URL named in the same file: KB_URL, KB_HOST
+# etc. cannot redirect it to another server. A key set in the environment goes
+# to whatever URL is in use, as before. No key anywhere: no header is sent.
 
 set -euo pipefail
 
@@ -58,23 +64,66 @@ kb_xtrace_restore() {
     fi
 }
 
-# First non-empty, whitespace-trimmed entry of LORE_API_KEY, else KB_API_KEY.
-kb_api_key() {
-    local raw entry IFS=,
-    raw="${LORE_API_KEY:-${KB_API_KEY:-}}"
-    for entry in $raw; do
-        entry="${entry#"${entry%%[![:space:]]*}"}"
-        entry="${entry%"${entry##*[![:space:]]}"}"
+warn() { printf 'kb: warning: %s\n' "$*" >&2; }
+
+kb_trim() {
+    local s="${1#"${1%%[![:space:]]*}"}"
+    printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+
+# First non-empty, whitespace-trimmed entry of the comma-separated list $1.
+# Call it as $(kb_first_key ...): set -f (no globbing) must stay in the subshell.
+kb_first_key() {
+    local entry IFS=,
+    set -f
+    for entry in $1; do
+        entry="$(kb_trim "$entry")"
         if [ -n "$entry" ]; then
             printf '%s' "$entry"
             return
         fi
     done
 }
-{ kb_xtrace_off; } 2>/dev/null
-KB_AUTH_KEY="$(kb_api_key)"
-if [ -n "$KB_AUTH_KEY" ]; then KB_AUTH_STATE="key set"; else KB_AUTH_STATE="no key"; fi
-kb_xtrace_restore
+
+# Print the key from the env file if $KB_URL may receive it (see Auth above).
+kb_key_from_file() {
+    local file="${LORE_API_ENV_FILE:-/etc/lore/api.env}" content line name value key="" url=""
+    local assign='^[[:space:]]*(export[[:space:]]+)?(LORE_API_KEY|LORE_MCP_URL)=(.*)$'
+    local rest='[[:space:]]*([[:space:]]#.*)?$'
+    local dquoted="^[[:space:]]*\"([^\"]*)\"$rest" squoted="^[[:space:]]*'([^']*)'$rest"
+    [ "$file" != /dev/null ] || return 0
+    [ "$file" != - ] || file=./- # cat would read stdin
+    # Regular files only: cat would hang on a FIFO.
+    if [ -e "$file" ] && [ ! -f "$file" ]; then
+        warn "cannot read $file; no API key sent"
+        return 0
+    fi
+    # On failure $content is cat's error message. A file inside a directory we
+    # may not enter is "Permission denied", which [ -e ] would call missing.
+    if ! content=$(LC_ALL=C cat -- "$file" 2>&1); then
+        [[ "$content" == *"No such file or directory" ]] || warn "cannot read $file; no API key sent"
+        return 0
+    fi
+    while IFS= read -r line; do
+        [[ "$line" =~ $assign ]] || continue
+        name="${BASH_REMATCH[2]}" value="${BASH_REMATCH[3]}"
+        if [[ "$value" =~ $dquoted || "$value" =~ $squoted ]]; then
+            value="${BASH_REMATCH[1]}"
+        elif [[ "$value" =~ ^[[:space:]]*[\"\'] ]]; then
+            continue # unbalanced quotes
+        else
+            value="${value%%[[:space:]]#*}"
+        fi
+        value="$(kb_trim "$value")"
+        if [ "$name" = LORE_API_KEY ]; then key="$value"; else url="$value"; fi
+    done < <(printf '%s\n' "$content")
+    key="$(kb_first_key "$key")"
+    [ -n "$key" ] || return 0
+    case "$KB_URL" in
+        http://knowledge-mcp:5555/mcp | http://192.168.1.21:5555/mcp | "$url") printf '%s' "$key" ;;
+        *) warn "key in $file not sent: the URL is not a default or that file's LORE_MCP_URL" ;;
+    esac
+}
 
 if [ -n "${KB_URL:-}" ]; then
     :   # explicit override wins, including a deliberately bad URL for testing
@@ -83,6 +132,17 @@ elif getent hosts "$KB_HOST" >/dev/null 2>&1; then
 else
     KB_URL="http://${KB_FALLBACK_IP}:${KB_PORT}/mcp"
 fi
+
+{ kb_xtrace_off; } 2>/dev/null
+KB_AUTH_STATE="no key"
+KB_AUTH_KEY="$(kb_first_key "${LORE_API_KEY:-${KB_API_KEY:-}}")"
+if [ -n "$KB_AUTH_KEY" ]; then
+    KB_AUTH_STATE="key set"
+else
+    KB_AUTH_KEY="$(kb_key_from_file)"
+    if [ -n "$KB_AUTH_KEY" ]; then KB_AUTH_STATE="key set from file"; fi
+fi
+kb_xtrace_restore
 
 die() {
     printf 'kb: error: %s\n' "$*" >&2
@@ -106,8 +166,12 @@ Environment:
                           or $KB_FALLBACK_IP if that host does not resolve)
   LORE_API_KEY            API key, sent as 'Authorization: Bearer <key>'. A comma
                           list is accepted; the first entry is used. KB_API_KEY is
-                          an alias. Unset: no Authorization header is sent.
-                          Currently: $KB_AUTH_STATE.
+                          an alias. Currently: $KB_AUTH_STATE.
+  LORE_API_ENV_FILE       File to read LORE_API_KEY from when neither variable is
+                          set (default: /etc/lore/api.env; /dev/null: none). That
+                          key is only sent to the default URLs or to the
+                          LORE_MCP_URL named in the file. No key: no
+                          Authorization header is sent.
 
 Examples:
   kb search disk space
@@ -130,13 +194,21 @@ mcp_post() {
     if [ -n "$KB_AUTH_KEY" ]; then
         # -H @- reads the header from stdin, keeping the key out of argv / ps.
         auth_args=(-H @-)
+        # The file's key must reach $KB_URL only: ignore .curlrc (connect-to,
+        # url, verbose...; -q only works as the first argument) and proxies.
+        if [ "$KB_AUTH_STATE" = "key set from file" ]; then
+            auth_args=(-q "${auth_args[@]}" --noproxy '*')
+        fi
     fi
     # ${arr[@]+"${arr[@]}"}: an empty array under `set -u` is an error on
     # bash < 4.4; this form expands to nothing instead.
-    raw=$(curl -sS --max-time "$timeout" -X POST "$KB_URL" \
+    raw=$(curl ${auth_args[@]+"${auth_args[@]}"} \
+        -sS --max-time "$timeout" -X POST "$KB_URL" \
         -H "Content-Type: application/json" \
-        ${auth_args[@]+"${auth_args[@]}"} \
         -d "$payload" <<<"Authorization: Bearer $KB_AUTH_KEY") || rc=$?
+    # Never echo the key back. Under 8 characters it is no real key, and
+    # replacing it could corrupt the JSON.
+    if [ "${#KB_AUTH_KEY}" -ge 8 ]; then raw="${raw//"$KB_AUTH_KEY"/[redacted]}"; fi
     kb_xtrace_restore
     if [ "$rc" -ne 0 ]; then
         die "HTTP POST to $KB_URL failed (curl exit $rc)"

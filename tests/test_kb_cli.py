@@ -12,6 +12,8 @@ Each test drives one of the four fixes:
 4. ``kb add`` tags are trimmed and empty entries dropped.
 5. ``LORE_API_KEY`` / ``KB_API_KEY`` send ``Authorization: Bearer``; unset
    sends no Authorization header (the fake server records headers).
+6. With no key in the environment, the key comes from ``LORE_API_ENV_FILE``
+   (parsed, not sourced) and only goes to the default or file-named URL.
 
 Requires bash, curl and jq on PATH; skipped otherwise.
 """
@@ -127,7 +129,12 @@ def fake_mcp() -> Iterator[_FakeMCPServer]:
 
 def _env(server: _FakeMCPServer) -> dict[str, str]:
     # Minimal environment: same PATH the skipif probed, plus the fake endpoint.
-    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "KB_URL": server.url}
+    # The env file is pinned so the host's real /etc/lore/api.env is never read.
+    return {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "KB_URL": server.url,
+        "LORE_API_ENV_FILE": "/nonexistent/lore/api.env",
+    }
 
 
 def _run_kb(
@@ -470,3 +477,241 @@ def test_no_key_empty_array_expansion_is_safe(fake_mcp: _FakeMCPServer) -> None:
     text = KB_SCRIPT.read_text()
     assert '${auth_args[@]+"${auth_args[@]}"}' in text
     assert '"${auth_args[@]}" \\' not in text
+
+
+# --- Auth: key file (LORE_API_ENV_FILE) --------------------------------------
+
+FILE_KEY = "dummy-file-key"
+
+
+@pytest.fixture
+def key_file(tmp_path: Path, fake_mcp: _FakeMCPServer) -> Path:
+    """Env file holding FILE_KEY and naming the fake server as its target."""
+    path = tmp_path / "api.env"
+    path.write_text(f"LORE_API_KEY={FILE_KEY}\nLORE_MCP_URL={fake_mcp.url}\n")
+    return path
+
+
+def _run_with_file(
+    server: _FakeMCPServer, path: Path, **env: str
+) -> subprocess.CompletedProcess[str]:
+    return _run_kb(server, "get", "kb_1", extra_env={"LORE_API_ENV_FILE": str(path), **env})
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("LORE_API_KEY=k1", "k1"),
+        ("  export  LORE_API_KEY=k1\n", "k1"),
+        ('LORE_API_KEY="k1"', "k1"),
+        ("LORE_API_KEY='k1' # note \"x\"", "k1"),
+        ("# LORE_API_KEY=no\n\nLORE_API_KEY=k1 # note", "k1"),
+        ('# c\r\nexport LORE_API_KEY="k1"\r\nX=1\r\n', "k1"),
+        ("LORE_API_KEY=k1\r\n", "k1"),
+        ("LORE_API_KEY=a#b", "a#b"),
+        ('LORE_API_KEY=" , k1 , k2"', "k1"),
+        ("LORE_API_KEY=old\nLORE_API_KEY=k1", "k1"),
+        ("LORE_API_KEY=$(id)`id`$HOME", "$(id)`id`$HOME"),
+        ('LORE_API_KEY="k1', None),
+        ("LORE_API_KEY=\"k1'", None),
+        ("LORE_API_KEY= # none", None),
+        ("XLORE_API_KEY=k1\nLORE_API_KEY_OLD=k1", None),
+    ],
+)
+def test_file_parsing(
+    fake_mcp: _FakeMCPServer, tmp_path: Path, text: str, expected: str | None
+) -> None:
+    path = tmp_path / "api.env"
+    path.write_bytes(f"LORE_MCP_URL='{fake_mcp.url}'\n{text}".encode())
+    proc = _run_with_file(fake_mcp, path)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert fake_mcp.auth_headers == [f"Bearer {expected}" if expected else None]
+
+
+def test_file_is_never_executed(fake_mcp: _FakeMCPServer, tmp_path: Path) -> None:
+    marker = tmp_path / "executed"
+    path = tmp_path / "api.env"
+    path.write_text(f"touch {marker}\nLORE_API_KEY=$(touch {marker})\n")
+    _run_with_file(fake_mcp, path)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("name", ["LORE_API_KEY", "KB_API_KEY"])
+def test_environment_wins_over_file(fake_mcp: _FakeMCPServer, key_file: Path, name: str) -> None:
+    assert _run_with_file(fake_mcp, key_file, **{name: "env"}).returncode == 0
+    assert _run_with_file(fake_mcp, key_file, **{name: ""}).returncode == 0
+    assert fake_mcp.auth_headers == ["Bearer env", f"Bearer {FILE_KEY}"]
+
+
+def test_file_key_not_sent_to_other_url(fake_mcp: _FakeMCPServer, tmp_path: Path) -> None:
+    path = tmp_path / "api.env"
+    path.write_text(f"LORE_API_KEY={FILE_KEY}\nLORE_MCP_URL={fake_mcp.url}/\n")
+    host, port = "127.0.0.1", str(fake_mcp.server_address[1])
+    for env in ({}, {"KB_URL": "", "KB_HOST": host, "KB_PORT": port}):
+        proc = _run_with_file(fake_mcp, path, **env)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr.count("\n") == 1
+        assert f"kb: warning: key in {path} not sent" in proc.stderr
+        assert FILE_KEY not in proc.stdout + proc.stderr
+    assert fake_mcp.auth_headers == [None, None]
+
+
+@pytest.mark.parametrize(
+    "url,sent",
+    [
+        ("http://knowledge-mcp:5555/mcp", True),
+        ("http://192.168.1.21:5555/mcp", True),
+        ("http://192.168.1.21:5555@evil.test/mcp", False),
+        ("http://192.168.1.21:5555.evil.test/mcp", False),
+        ("http://192.168.1.21:8080/mcp", False),
+    ],
+)
+def test_file_key_url_rule(fake_mcp: _FakeMCPServer, tmp_path: Path, url: str, sent: bool) -> None:
+    """A curl stub records argv and stdin, so nothing reaches the real server."""
+    argv, stdin, path = tmp_path / "argv", tmp_path / "stdin", tmp_path / "api.env"
+    path.write_text(f"LORE_API_KEY={FILE_KEY}\n")
+    stub = tmp_path / "bin" / "curl"
+    stub.parent.mkdir()
+    stub.write_text(
+        f'#!/bin/bash\nprintf "%s\\n" "$@" >"{argv}"\n'
+        f'case " $* " in *" -H @- "*) cat >"{stdin}" ;; esac\n'
+        """echo '{"result":{"content":[{"text":"{}"}]}}'\n"""
+    )
+    stub.chmod(0o755)
+    proc = _run_with_file(
+        fake_mcp, path, KB_URL=url, PATH=f"{stub.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert url in argv.read_text()
+    # curl only honours -q (ignore .curlrc) as its very first argument.
+    assert argv.read_text().startswith("-q\n") is sent
+    assert FILE_KEY not in argv.read_text()
+    assert stdin.exists() is sent
+    if sent:
+        assert stdin.read_text() == f"Authorization: Bearer {FILE_KEY}\n"
+
+
+def test_file_key_bypasses_environment_proxy(fake_mcp: _FakeMCPServer, key_file: Path) -> None:
+    # Port 9 (discard) refuses: the call only succeeds if the proxy is ignored.
+    proc = _run_with_file(fake_mcp, key_file, http_proxy="http://127.0.0.1:9")
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == [f"Bearer {FILE_KEY}"]
+
+
+def test_unreadable_file_warns_once_and_continues(fake_mcp: _FakeMCPServer, tmp_path: Path) -> None:
+    # A directory is unreadable for every user, root included.
+    proc = _run_with_file(fake_mcp, tmp_path)
+    assert proc.returncode == 0
+    assert proc.stderr == f"kb: warning: cannot read {tmp_path}; no API key sent\n"
+    assert fake_mcp.auth_headers == [None]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@pytest.mark.parametrize("locked", ["file", "directory"])
+def test_permission_denied_warns(fake_mcp: _FakeMCPServer, key_file: Path, locked: str) -> None:
+    target = key_file if locked == "file" else key_file.parent
+    mode = target.stat().st_mode
+    target.chmod(0)
+    try:
+        proc = _run_with_file(fake_mcp, key_file)
+    finally:
+        target.chmod(mode)
+    assert proc.returncode == 0
+    assert proc.stderr == f"kb: warning: cannot read {key_file}; no API key sent\n"
+    assert fake_mcp.auth_headers == [None]
+
+
+def test_file_key_not_in_xtrace_or_help(fake_mcp: _FakeMCPServer, key_file: Path) -> None:
+    for command in (["get", "kb_1"], ["help"]):
+        proc = subprocess.run(
+            ["bash", "-x", str(KB_SCRIPT), *command],
+            capture_output=True,
+            text=True,
+            env={**_env(fake_mcp), "LORE_API_ENV_FILE": str(key_file)},
+            timeout=20,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert FILE_KEY not in proc.stdout + proc.stderr
+    assert "key set from file" in proc.stdout
+    assert fake_mcp.auth_headers == [f"Bearer {FILE_KEY}"]
+
+
+def test_key_echoed_by_server_is_redacted(fake_mcp: _FakeMCPServer, key_file: Path) -> None:
+    proc = _run_kb(
+        fake_mcp, "search", f"echo {FILE_KEY}", extra_env={"LORE_API_ENV_FILE": str(key_file)}
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["data"]["echo"] == {"query": "echo [redacted]"}
+
+
+@pytest.mark.parametrize("variable", ["HOME", "CURL_HOME", "XDG_CONFIG_HOME"])
+def test_curlrc_cannot_redirect_or_print_file_key(
+    fake_mcp: _FakeMCPServer, key_file: Path, tmp_path: Path, variable: str
+) -> None:
+    other = _FakeMCPServer()
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    port = other.server_address[1]
+    name = "curlrc" if variable == "XDG_CONFIG_HOME" else ".curlrc"
+    (tmp_path / name).write_text(
+        f'connect-to = "::127.0.0.1:{port}"\nurl = "{other.url}"\nlocation-trusted\nverbose\n'
+    )
+    try:
+        proc = _run_with_file(fake_mcp, key_file, **{variable: str(tmp_path)})
+    finally:
+        other.shutdown()
+        other.server_close()
+    assert other.auth_headers == []
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert fake_mcp.auth_headers == [f"Bearer {FILE_KEY}"]
+
+
+def test_key_is_not_glob_expanded(fake_mcp: _FakeMCPServer, tmp_path: Path) -> None:
+    (tmp_path / "dummy-x-key").touch()
+    proc = subprocess.run(
+        ["bash", str(KB_SCRIPT), "get", "kb_1"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**_env(fake_mcp), "LORE_API_KEY": "dummy-*-key"},
+        timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer dummy-*-key"]
+
+
+def test_short_key_does_not_corrupt_output(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(fake_mcp, "get", "kb_1", extra_env={"LORE_API_KEY": "o"})
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"ok": True, "data": {"echo": {"kb_id": "kb_1"}}}
+
+
+def test_only_regular_key_files_are_read(
+    fake_mcp: _FakeMCPServer, key_file: Path, tmp_path: Path
+) -> None:
+    fifo, link = tmp_path / "fifo", tmp_path / "link"
+    os.mkfifo(fifo)
+    link.symlink_to(key_file)
+    results = {}
+    for path in (fifo, link, Path("/dev/null")):
+        # timeout(1) also kills the child that would block on the FIFO.
+        results[path] = subprocess.run(
+            ["timeout", "5", "bash", str(KB_SCRIPT), "get", "kb_1"],
+            capture_output=True,
+            text=True,
+            env={**_env(fake_mcp), "LORE_API_ENV_FILE": str(path)},
+        )
+    assert [p.returncode for p in results.values()] == [0, 0, 0]
+    assert results[fifo].stderr == f"kb: warning: cannot read {fifo}; no API key sent\n"
+    assert results[link].stderr == results[Path("/dev/null")].stderr == ""
+    assert fake_mcp.auth_headers == [None, f"Bearer {FILE_KEY}", None]
+
+
+def test_dash_key_file_does_not_read_stdin(fake_mcp: _FakeMCPServer) -> None:
+    stdin = "ops\nTitle\n\nLORE_API_KEY=from-stdin\nEOF\n"
+    proc = _run_kb(fake_mcp, "add", stdin=stdin, extra_env={"LORE_API_ENV_FILE": "-"})
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert _last_arguments(fake_mcp)["content"] == "LORE_API_KEY=from-stdin\n"
+    assert fake_mcp.auth_headers == [None]

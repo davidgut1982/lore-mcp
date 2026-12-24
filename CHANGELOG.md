@@ -5,6 +5,11 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Added
+- `scripts/kb` reads `LORE_API_KEY` from `/etc/lore/api.env` (or
+  `LORE_API_ENV_FILE`) when no key is in the environment. The file is parsed,
+  never sourced, and its key is only sent to the default URLs or the
+  `LORE_MCP_URL` named in the file. `kb` also redacts the key (8 characters or
+  more) from responses.
 - `kb_search` accepts `exclude_topics` (list of strings, default none). Matching
   entries are dropped in SQL before any limit, in every search mode, both hybrid
   branches and the lexical fallback. Matching ignores case and surrounding
