@@ -26,7 +26,14 @@ Design (do NOT break existing deployments):
     Any other value fails closed (treated as ``enforce``) and is reported by
     :func:`log_auth_startup`. The mode is ignored when no keys are set.
   * Health/readiness endpoints are always exempt so liveness probes work even
-    when a key is configured.
+    when a key is configured (exact match, at most one trailing slash).
+  * Scope types: ``http`` and ``websocket`` are authenticated the same way
+    (Authorization header); an unauthorized websocket is closed before accept
+    with code 1008 in enforce mode. ``lifespan`` always passes through. Any
+    other scope type passes only when no keys are set and is dropped otherwise.
+  * More than one ``Authorization`` header is treated as invalid.
+  * Warn-mode log lines escape control characters in every request-derived
+    field and cap the path at 200 characters (no log injection).
   * stdio mode is unaffected (no network surface) — only the HTTP paths get the
     check.
 
@@ -153,10 +160,43 @@ def log_auth_startup() -> str:
 
 
 def _is_exempt(path: str) -> bool:
-    """Whether ``path`` is an always-open health/readiness endpoint."""
-    if path != "/":
-        path = path.rstrip("/")
-    return path in _EXEMPT_PATHS
+    """Whether ``path`` is an always-open health/readiness endpoint.
+
+    Exact match, allowing at most ONE trailing slash on non-root paths:
+    ``/health`` and ``/health/`` are exempt; ``/health//``, ``//health`` and
+    ``//`` are not.
+    """
+    if path in _EXEMPT_PATHS:
+        return True
+    if len(path) > 1 and path.endswith("/"):
+        trimmed = path[:-1]
+        return trimmed != "/" and trimmed in _EXEMPT_PATHS
+    return False
+
+
+# Control characters (C0, DEL, C1 NEL) and Unicode line/paragraph separators,
+# mapped to visible escapes so request-derived text can never start a new log
+# line or smuggle terminal control sequences.
+_LOG_ESCAPES: dict[int, str] = {
+    **{c: f"\\x{c:02x}" for c in range(0x20)},
+    0x09: "\\t",
+    0x0A: "\\n",
+    0x0D: "\\r",
+    0x7F: "\\x7f",
+    0x85: "\\x85",
+    0x2028: "\\u2028",
+    0x2029: "\\u2029",
+}
+_MAX_LOG_PATH = 200
+_MAX_LOG_FIELD = 64
+
+
+def _log_safe(value: object, limit: int = _MAX_LOG_FIELD) -> str:
+    """Escape control characters in request-derived text and cap its length."""
+    text = str(value).translate(_LOG_ESCAPES)
+    if len(text) > limit:
+        text = f"{text[:limit]}...[truncated {len(text) - limit} chars]"
+    return text
 
 
 def _check_token(header_value: str | None, keys: tuple[str, ...]) -> str | None:
@@ -244,18 +284,28 @@ class BearerAuthMiddleware:
         self._limiter = limiter or _WarnLogLimiter()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # Only guard HTTP requests; pass websockets/lifespan straight through.
-        if scope["type"] != "http":
+        scope_type = scope["type"]
+        # Lifespan carries no request: always pass through untouched.
+        if scope_type == "lifespan":
             await self.app(scope, receive, send)
             return
 
         keys = api_keys()
         if not keys:
-            # Auth disabled — behave exactly as before (open).
+            # Auth disabled — behave exactly as before (open), for every scope.
             await self.app(scope, receive, send)
             return
 
-        if _is_exempt(scope.get("path", "")):
+        if scope_type not in ("http", "websocket"):
+            # Unknown scope type with auth configured: fail closed.
+            logger.warning(
+                "Rejecting unsupported ASGI scope type %s (LORE_API_KEY is set)",
+                _log_safe(scope_type),
+            )
+            return
+
+        # Health/readiness exemption applies to plain HTTP only.
+        if scope_type == "http" and _is_exempt(scope.get("path", "")):
             await self.app(scope, receive, send)
             return
 
@@ -269,36 +319,68 @@ class BearerAuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        await _send_unauthorized(send)
+        if scope_type == "websocket":
+            await _close_websocket_policy_violation(receive, send)
+        else:
+            await _send_unauthorized(send)
 
     def _log_warn(self, scope: Scope, reason: str) -> None:
-        """Log a warn-mode auth failure (deduped). Never logs the token."""
+        """Log a warn-mode auth failure (deduped). Never logs the token.
+
+        Every request-derived field is escaped and length-capped so a crafted
+        path (e.g. ``/mcp%0AWARNING forged``) cannot forge extra log lines.
+        """
         client = scope.get("client")
-        ip = str(client[0]) if client else "unknown"
+        ip = _log_safe(client[0]) if client else "unknown"
         emit, suppressed = self._limiter.should_log(ip, reason)
         if not emit:
             return
         suffix = f" ({suppressed} similar suppressed)" if suppressed else ""
+        if scope["type"] == "websocket":
+            method = "WEBSOCKET"
+        else:
+            method = _log_safe(scope.get("method", "?"), 16)
         logger.warning(
             "LORE_API_AUTH_MODE=warn: %s API key from %s for %s %s; allowed "
-            "(would be 401 under enforce)%s",
+            "(would be rejected under enforce)%s",
             reason,
             ip,
-            scope.get("method", "?"),
-            scope.get("path", ""),
+            method,
+            _log_safe(scope.get("path", ""), _MAX_LOG_PATH),
             suffix,
         )
 
 
+# Sentinel for a request carrying more than one Authorization header.
+_AMBIGUOUS_AUTH = "\x00ambiguous"
+
+
 def _extract_authorization(scope: Scope) -> str | None:
-    """Pull the ``Authorization`` header value out of an ASGI scope."""
-    for name, value in scope.get("headers", []):
-        if name == b"authorization":
-            try:
-                return value.decode("latin-1")
-            except UnicodeDecodeError:
-                return None
-    return None
+    """Pull the ``Authorization`` header value out of an ASGI scope.
+
+    More than one Authorization header is ambiguous (which one wins depends on
+    the proxy), so it is returned as a value that never matches a key.
+    """
+    values = [value for name, value in scope.get("headers", []) if name == b"authorization"]
+    if not values:
+        return None
+    if len(values) > 1:
+        return _AMBIGUOUS_AUTH
+    try:
+        return str(values[0].decode("latin-1"))
+    except UnicodeDecodeError:  # pragma: no cover - latin-1 decodes any byte
+        return None
+
+
+async def _close_websocket_policy_violation(receive: Receive, send: Send) -> None:
+    """Reject a websocket handshake before accept with close code 1008.
+
+    Consumes the initial ``websocket.connect`` event first, as the ASGI spec
+    expects, then closes; servers turn a pre-accept close into an HTTP 403.
+    """
+    message = await receive()
+    if message.get("type") == "websocket.connect":
+        await send({"type": "websocket.close", "code": 1008})
 
 
 async def _send_unauthorized(send: Send) -> None:
