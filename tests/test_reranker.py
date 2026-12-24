@@ -3,6 +3,7 @@
 All network calls are intercepted with httpx.MockTransport / monkeypatching so
 these tests run offline without the reranker service.
 """
+
 from __future__ import annotations
 
 import json
@@ -12,7 +13,6 @@ import pytest
 
 import lore.reranker as rr
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -20,7 +20,10 @@ import lore.reranker as rr
 
 def _make_results(*titles: str) -> list[dict]:
     """Build minimal KB result dicts with the given titles."""
-    return [{"kb_id": f"kb_{i}", "title": t, "content": f"Content for {t}"} for i, t in enumerate(titles)]
+    return [
+        {"kb_id": f"kb_{i}", "title": t, "content": f"Content for {t}"}
+        for i, t in enumerate(titles)
+    ]
 
 
 # ---------------------------------------------------------------------------
