@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
 
+from lore.search import exclude_topics_sql
+
 logger = logging.getLogger(__name__)
 
 # LocalPostgresClient: seconds to wait before retrying a failed connect /
@@ -581,6 +583,11 @@ class TableQuery:
         self._filters.append((column, "IN", tuple(values)))
         return self
 
+    def exclude_topics(self, column: str, topics: list[str]) -> "TableQuery":
+        """Drop rows whose topic is in ``topics`` (see search.exclude_topics_sql)."""
+        self._filters.append((column, "EXCLUDE_TOPICS", topics))
+        return self
+
     def is_(self, column: str, value: Any) -> "TableQuery":
         """IS (for NULL checks)."""
         self._filters.append((column, "IS", value))
@@ -663,6 +670,10 @@ class TableQuery:
                 placeholders = ", ".join(["%s"] * len(value))
                 conditions.append(f"{column} IN ({placeholders})")
                 values.extend(value)
+            elif op == "EXCLUDE_TOPICS":
+                condition, params = exclude_topics_sql(column, value, "%s")
+                conditions.append(condition)
+                values.extend(params)
             else:
                 conditions.append(f"{column} {op} %s")
                 values.append(value)
@@ -870,6 +881,10 @@ class SupabaseTableWrapper:
 
     def __init__(self, table_query):
         self._query = table_query
+
+    def exclude_topics(self, column: str, topics: list[str]) -> "SupabaseTableWrapper":
+        """Not available through PostgREST; fail rather than return unfiltered rows."""
+        raise NotImplementedError("exclude_topics is not supported on the Supabase backend")
 
     def __getattr__(self, name):
         """Proxy all method calls to underlying query."""
@@ -1281,6 +1296,11 @@ class SqliteTableQuery:
         self._filters.append((column, "IN", tuple(values)))
         return self
 
+    def exclude_topics(self, column: str, topics: list[str]) -> "SqliteTableQuery":
+        """Drop rows whose topic is in ``topics`` (see search.exclude_topics_sql)."""
+        self._filters.append((column, "EXCLUDE_TOPICS", topics))
+        return self
+
     def is_(self, column: str, value: Any) -> "SqliteTableQuery":
         """IS (for NULL checks)."""
         self._filters.append((column, "IS", value))
@@ -1362,6 +1382,10 @@ class SqliteTableQuery:
                 placeholders = ", ".join(["?"] * len(value))
                 conditions.append(f"{column} IN ({placeholders})")
                 values.extend(value)
+            elif op == "EXCLUDE_TOPICS":
+                condition, params = exclude_topics_sql(column, value, "?")
+                conditions.append(condition)
+                values.extend(params)
             elif op == "ILIKE":
                 # SQLite has no native ILIKE; use LOWER() on both sides
                 conditions.append(f"LOWER({column}) LIKE LOWER(?)")

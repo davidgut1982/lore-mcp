@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+- `kb_search` accepts `exclude_topics` (list of strings, default none). Matching
+  entries are dropped in SQL before any limit, in every search mode, both hybrid
+  branches and the lexical fallback. Matching ignores case and surrounding
+  whitespace, entries with a NULL topic are kept, and exclusion wins over
+  `topic`. On PostgreSQL, vector searches with an exclusion use an exact scan
+  instead of the HNSW index, which would filter too late and return too few rows.
+  Not supported on the Supabase backend (returns an error).
+
 ### Changed
 - **MCP Python SDK 2.x and FastMCP 4.x** (issue #51): dependencies move from
   `mcp>=1.26.0,<2` / `fastmcp>=3.3.1,<4` to `mcp>=2.3.0,<3` / `fastmcp>=4.2.8,<5`

@@ -68,6 +68,7 @@ kb_search(
 |-----------|------|----------|-------------|
 | `query` | string | ✅ | Search query (searches title and content) |
 | `topic` | string | ❌ | Filter by specific topic |
+| `exclude_topics` | array[string] | ❌ | Drop entries in these topics before the result limit. Ignores case and surrounding whitespace; entries without a topic are kept; wins over `topic` |
 | `tags` | array[string] | ❌ | Filter by tags (AND logic) |
 | `limit` | integer | ❌ | Maximum results to return (default: 20, max: 100) |
 
