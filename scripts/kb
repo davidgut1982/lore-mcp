@@ -1,10 +1,15 @@
 #!/bin/bash
 # kb — Knowledge Base MCP client helper (ops bastion + Proxmox nodes)
 # Usage:
-#   kb search "query string"
+#   kb search <query words...>
 #   kb get kb_<id>
-#   kb list [topic]
+#   kb list [topic words...]
 #   kb add  (interactive)
+#
+# Exit status: 0 on success; 1 on transport/parse errors or when the tool
+# result has "ok": false (the JSON is still printed on stdout), or when a
+# required argument is missing; 2 on an unknown command.
+# Truncating the output (e.g. `kb search foo | head -1`) is not an error.
 #
 # Backend: knowledge-mcp:5555 (CT 121, 192.168.1.21)
 #
@@ -48,15 +53,15 @@ usage() {
 kb — Knowledge Base helper (MCP @ $KB_URL)
 
 Commands:
-  kb search <query>       Search KB entries
+  kb search <query...>    Search KB entries (all words form one query)
   kb get <kb_id>          Get full entry by ID
-  kb list [topic]         List entries (optionally filtered by topic)
+  kb list [topic...]      List entries (optionally filtered by topic)
   kb add                  Add a new entry (interactive)
   kb tools                List all available MCP tools on the KB server
   kb help                 Show this message
 
 Examples:
-  kb search "disk space"
+  kb search disk space
   kb get kb_ed966f7ce3c8
   kb list infrastructure
 EOF
@@ -78,7 +83,10 @@ mcp_post() {
         die "HTTP POST to $KB_URL failed (curl exit $rc)"
     fi
     # Strip the SSE prefix only when it is actually present.
-    if printf '%s\n' "$raw" | grep -q '^data: '; then
+    # Here-string, not a pipe: under pipefail, `printf | grep -q` races (grep
+    # exits on the first match, printf may then die of SIGPIPE, and the whole
+    # condition reads as false).
+    if grep -q '^data: ' <<<"$raw"; then
         raw=$(printf '%s\n' "$raw" | sed -n 's/^data: //p')
     fi
     if [ -z "$(printf '%s' "$raw" | tr -d '[:space:]')" ]; then
@@ -95,7 +103,20 @@ mcp_post() {
     printf '%s\n' "$raw"
 }
 
-# Call an MCP tool and pretty-print the JSON document it returns.
+# Pretty-print JSON from stdin through jq filter $1 (default ".").
+# A reader that closes the pipe early (`kb ... | head -1`) kills jq with
+# SIGPIPE (exit 141); that is the caller's choice, not an error. Any other jq
+# failure is reported.
+print_json() {
+    local rc=0
+    jq "${1:-.}" || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 141 ]; then
+        die "failed to print JSON (jq exit $rc)"
+    fi
+}
+
+# Call an MCP tool and pretty-print the JSON document it returns. Exits 1
+# (after printing) when the tool reports "ok": false.
 mcp_call() {
     local method="$1" args="$2" payload response text
     payload=$(jq -nc --arg m "$method" --argjson a "$args" \
@@ -105,23 +126,32 @@ mcp_call() {
     if [ -z "$text" ]; then
         die "no tool result in response from $KB_URL: $(printf '%s' "$response" | head -c 200)"
     fi
-    if ! printf '%s\n' "$text" | jq .; then
+    # Validate and print separately: with a single `jq .` a SIGPIPE from a
+    # closed stdout was misreported as invalid JSON.
+    if ! jq -e . >/dev/null 2>&1 <<<"$text"; then
         die "tool result was not valid JSON: $(printf '%s' "$text" | head -c 200)"
+    fi
+    print_json . <<<"$text"
+    if jq -e 'type == "object" and .ok == false' >/dev/null 2>&1 <<<"$text"; then
+        die "tool $method failed: $(jq -r '[.error, .message] | map(select(. != null)) | join(": ")' <<<"$text")"
     fi
 }
 
 case "${1:-}" in
     search)
-        [ -z "${2:-}" ] && { echo "Usage: kb search <query>" >&2; exit 1; }
-        mcp_call kb_search "$(jq -nc --arg q "$2" '{query:$q}')"
+        # All words form one query: `kb search disk space` -> "disk space".
+        query="${*:2}"
+        [ -z "$query" ] && { echo "Usage: kb search <query...>" >&2; exit 1; }
+        mcp_call kb_search "$(jq -nc --arg q "$query" '{query:$q}')"
         ;;
     get)
         [ -z "${2:-}" ] && { echo "Usage: kb get <kb_id>" >&2; exit 1; }
         mcp_call kb_get "$(jq -nc --arg id "$2" '{kb_id:$id}')"
         ;;
     list)
-        if [ -n "${2:-}" ]; then
-            mcp_call kb_list "$(jq -nc --arg t "$2" '{topic:$t}')"
+        topic="${*:2}"
+        if [ -n "$topic" ]; then
+            mcp_call kb_list "$(jq -nc --arg t "$topic" '{topic:$t}')"
         else
             mcp_call kb_list '{}'
         fi
@@ -136,7 +166,10 @@ case "${1:-}" in
             [ "$line" = "EOF" ] && break
             content+="$line"$'\n'
         done
-        tags=$(echo "$tags_csv" | tr ',' '\n' | jq -R . | jq -sc .)
+        # Split on commas, trim surrounding whitespace, drop empties:
+        # "" -> [], "a, b,,c " -> ["a","b","c"].
+        tags=$(jq -nc --arg s "$tags_csv" \
+            '$s | split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))')
         args=$(jq -nc --arg t "$topic" --arg ti "$title" --arg c "$content" --argjson tags "$tags" \
             '{topic:$t,title:$ti,content:$c,tags:$tags}')
         mcp_call kb_add "$args"
@@ -146,7 +179,7 @@ case "${1:-}" in
         if ! printf '%s\n' "$tools_response" | jq -e '.result.tools' >/dev/null 2>&1; then
             die "no tool list in response from $KB_URL: $(printf '%s' "$tools_response" | head -c 200)"
         fi
-        printf '%s\n' "$tools_response" | jq '.result.tools[] | {name, description}'
+        print_json '.result.tools[] | {name, description}' <<<"$tools_response"
         ;;
     help)
         usage
