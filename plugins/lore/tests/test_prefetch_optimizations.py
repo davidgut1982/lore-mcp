@@ -46,9 +46,7 @@ def _hit(kb_id, title, topic="hermes-memory"):
 
 def test_prefetch_uses_single_batch_call_not_n_kb_get(mock_client):
     """Recall content is fetched via ONE kb_get_batch, not N kb_get."""
-    mock_client.search_queue = [
-        [_hit("kb_1", "A"), _hit("kb_2", "B"), _hit("kb_3", "C")]
-    ]
+    mock_client.search_queue = [[_hit("kb_1", "A"), _hit("kb_2", "B"), _hit("kb_3", "C")]]
     mock_client.content_by_id = {
         "kb_1": "content one",
         "kb_2": "content two",

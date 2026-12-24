@@ -102,9 +102,7 @@ class MockLoreClient:
         return {"kb_id": kb_id}
 
     def kb_update(self, kb_id, *, content=None, title=None, tags=None):
-        self.updated.append(
-            {"kb_id": kb_id, "content": content, "title": title, "tags": tags}
-        )
+        self.updated.append({"kb_id": kb_id, "content": content, "title": title, "tags": tags})
         return {"kb_id": kb_id}
 
     def kb_get(self, kb_id):
@@ -131,9 +129,7 @@ class MockLoreClient:
         rows: list[dict | None] = []
         for kid in kb_ids:
             content = self.content_by_id.get(kid)
-            rows.append(
-                {"kb_id": kid, "content": content} if content is not None else None
-            )
+            rows.append({"kb_id": kid, "content": content} if content is not None else None)
         return rows
 
 
