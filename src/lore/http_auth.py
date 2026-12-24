@@ -19,9 +19,11 @@ Design (do NOT break existing deployments):
       - ``enforce`` (default): ``401`` with JSON ``{"error": "unauthorized"}``
         and ``WWW-Authenticate: Bearer realm="lore"``.
       - ``warn``: the request passes through and a WARNING is logged with the
-        client IP, method, path and reason (``missing`` / ``invalid``). The
-        presented token is never logged. Logs are deduplicated to at most one
-        per (client IP, reason) per minute, with a suppressed count.
+        client IP, method, path, reason (``missing`` / ``invalid``) and
+        User-Agent. The presented token is never logged. Logs are deduplicated
+        to at most one per (client IP, reason, User-Agent) per minute, with a
+        suppressed count. User-Agent is client-controlled, so each (client IP,
+        reason) gets a limited number of separate callers; the rest share one line.
 
     Any other value fails closed (treated as ``enforce``) and is reported by
     :func:`log_auth_startup`. The mode is ignored when no keys are set.
@@ -33,7 +35,7 @@ Design (do NOT break existing deployments):
     other scope type passes only when no keys are set and is dropped otherwise.
   * More than one ``Authorization`` header is treated as invalid.
   * Warn-mode log lines escape control characters in every request-derived
-    field and cap the path at 200 characters (no log injection).
+    field and cap their length (no log injection).
   * stdio mode is unaffected (no network surface) — only the HTTP paths get the
     check.
 
@@ -76,8 +78,12 @@ _VALID_MODES: frozenset[str] = frozenset({MODE_ENFORCE, MODE_WARN})
 REASON_MISSING = "missing"
 REASON_INVALID = "invalid"
 
-# Warn-mode log dedupe window, per (client IP, reason).
+# Warn-mode log dedupe window, per (client IP, reason, caller).
 WARN_LOG_INTERVAL_S = 60.0
+# Callers (User-Agents) logged separately per (client IP, reason) within one
+# window. A client can send a new User-Agent every time, so further ones share a
+# single overflow entry: at most this many + 1 lines per window.
+_WARN_LIMITER_MAX_CALLERS = 10
 # Cap on tracked (IP, reason) pairs so a scan from many IPs cannot grow memory
 # without bound; stale entries are pruned first, then the table is reset.
 _WARN_LIMITER_MAX_ENTRIES = 4096
@@ -174,7 +180,7 @@ def _is_exempt(path: str) -> bool:
     return False
 
 
-# Control characters (C0, DEL, C1 NEL) and Unicode line/paragraph separators,
+# Control characters (C0, DEL, C1) and Unicode line/paragraph separators,
 # mapped to visible escapes so request-derived text can never start a new log
 # line or smuggle terminal control sequences.
 _LOG_ESCAPES: dict[int, str] = {
@@ -182,13 +188,13 @@ _LOG_ESCAPES: dict[int, str] = {
     0x09: "\\t",
     0x0A: "\\n",
     0x0D: "\\r",
-    0x7F: "\\x7f",
-    0x85: "\\x85",
+    **{c: f"\\x{c:02x}" for c in range(0x7F, 0xA0)},
     0x2028: "\\u2028",
     0x2029: "\\u2029",
 }
 _MAX_LOG_PATH = 200
 _MAX_LOG_FIELD = 64
+_MAX_LOG_USER_AGENT = 120
 
 
 def _log_safe(value: object, limit: int = _MAX_LOG_FIELD) -> str:
@@ -197,6 +203,22 @@ def _log_safe(value: object, limit: int = _MAX_LOG_FIELD) -> str:
     if len(text) > limit:
         text = f"{text[:limit]}...[truncated {len(text) - limit} chars]"
     return text
+
+
+def _log_user_agent(scope: Scope, keys: tuple[str, ...]) -> str:
+    """The request's User-Agent, quoted and made safe to log; ``-`` when absent.
+
+    Quotes and backslashes are escaped so the value cannot fake other fields, and
+    a configured API key pasted into the header is redacted.
+    """
+    raw = next((v for k, v in scope.get("headers", []) if k == b"user-agent"), b"")
+    text = raw.decode("latin-1").strip()
+    if not text:
+        return "-"
+    for key in sorted(keys, key=len, reverse=True):
+        text = text.replace(key.encode("utf-8").decode("latin-1"), "[redacted]")
+    text = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{_log_safe(text, _MAX_LOG_USER_AGENT)}"'
 
 
 def _check_token(header_value: str | None, keys: tuple[str, ...]) -> str | None:
@@ -226,10 +248,11 @@ def _check_token(header_value: str | None, keys: tuple[str, ...]) -> str | None:
 
 
 class _WarnLogLimiter:
-    """Allow one log per (client IP, reason) per ``interval`` seconds.
+    """Allow one log per (client IP, reason, caller) per ``interval`` seconds.
 
     Thread-safe; counts suppressed events so the next emitted line can report
-    how many were dropped.
+    how many were dropped. Each (client IP, reason) tracks at most
+    ``max_callers`` callers; more of them share one overflow entry.
     """
 
     def __init__(
@@ -237,33 +260,54 @@ class _WarnLogLimiter:
         interval: float = WARN_LOG_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
         max_entries: int = _WARN_LIMITER_MAX_ENTRIES,
+        max_callers: int = _WARN_LIMITER_MAX_CALLERS,
     ) -> None:
         self._interval = interval
         self._clock = clock
         self._max_entries = max_entries
+        self._max_callers = max_callers
         self._lock = threading.Lock()
-        # (ip, reason) -> [last_emit_time, suppressed_since_last_emit]
-        self._state: dict[tuple[str, str], list[float]] = {}
+        # (ip, reason) -> {caller: [last_emit_time, suppressed_since_last_emit]};
+        # caller None is the overflow entry.
+        self._state: dict[tuple[str, str], dict[str | None, list[float]]] = {}
 
-    def should_log(self, ip: str, reason: str) -> tuple[bool, int]:
-        """Return ``(emit, suppressed_count)`` for this event."""
+    def should_log(self, ip: str, reason: str, caller: str = "-") -> tuple[bool, int, bool]:
+        """Return ``(emit, suppressed_count, overflow)`` for this event.
+
+        ``overflow`` means the event was counted under the shared entry for
+        callers beyond ``max_callers``.
+        """
         now = self._clock()
         key = (ip, reason)
         with self._lock:
-            entry = self._state.get(key)
+            callers = self._state.get(key)
+            if callers is None:
+                if len(self._state) >= self._max_entries:
+                    self._prune(now)
+                callers = self._state[key] = {}
+            slot: str | None = caller
+            if caller not in callers and len(callers) >= self._max_callers:
+                self._drop_stale(callers, now)
+                if len(callers) >= self._max_callers:
+                    slot = None
+            entry = callers.get(slot)
             if entry is not None and now - entry[0] < self._interval:
                 entry[1] += 1
-                return False, 0
+                return False, 0, slot is None
             suppressed = int(entry[1]) if entry is not None else 0
-            if entry is None and len(self._state) >= self._max_entries:
-                self._prune(now)
-            self._state[key] = [now, 0]
-            return True, suppressed
+            callers[slot] = [now, 0]
+            return True, suppressed, slot is None
+
+    def _drop_stale(self, callers: dict[str | None, list[float]], now: float) -> None:
+        # The overflow entry stays, so its suppressed count is still reported.
+        for caller, (emitted, _) in list(callers.items()):
+            if caller is not None and now - emitted >= self._interval:
+                del callers[caller]
 
     def _prune(self, now: float) -> None:
-        stale = [k for k, (t, _) in self._state.items() if now - t >= self._interval]
-        for k in stale:
-            del self._state[k]
+        for key, callers in list(self._state.items()):
+            if all(now - t >= self._interval for t, _ in callers.values()):
+                del self._state[key]
         if len(self._state) >= self._max_entries:
             self._state.clear()
 
@@ -315,7 +359,7 @@ class BearerAuthMiddleware:
             return
 
         if auth_mode() == MODE_WARN:
-            self._log_warn(scope, reason)
+            self._log_warn(scope, reason, _log_user_agent(scope, keys))
             await self.app(scope, receive, send)
             return
 
@@ -324,7 +368,7 @@ class BearerAuthMiddleware:
         else:
             await _send_unauthorized(send)
 
-    def _log_warn(self, scope: Scope, reason: str) -> None:
+    def _log_warn(self, scope: Scope, reason: str, user_agent: str) -> None:
         """Log a warn-mode auth failure (deduped). Never logs the token.
 
         Every request-derived field is escaped and length-capped so a crafted
@@ -332,21 +376,24 @@ class BearerAuthMiddleware:
         """
         client = scope.get("client")
         ip = _log_safe(client[0]) if client else "unknown"
-        emit, suppressed = self._limiter.should_log(ip, reason)
+        emit, suppressed, overflow = self._limiter.should_log(ip, reason, user_agent)
         if not emit:
             return
-        suffix = f" ({suppressed} similar suppressed)" if suppressed else ""
+        suffix = " (one of many user agents; others share this line)" if overflow else ""
+        if suppressed:
+            suffix += f" ({suppressed} similar suppressed)"
         if scope["type"] == "websocket":
             method = "WEBSOCKET"
         else:
             method = _log_safe(scope.get("method", "?"), 16)
         logger.warning(
             "LORE_API_AUTH_MODE=warn: %s API key from %s for %s %s; allowed "
-            "(would be rejected under enforce)%s",
+            "(would be rejected under enforce); user-agent=%s%s",
             reason,
             ip,
             method,
             _log_safe(scope.get("path", ""), _MAX_LOG_PATH),
+            user_agent,
             suffix,
         )
 

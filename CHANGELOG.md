@@ -30,6 +30,10 @@ All notable changes to this project are documented here.
   match FastMCP 3 behaviour.
 
 ### Fixed
+- `LORE_API_AUTH_MODE=warn` log lines include the User-Agent and are deduplicated
+  per (client IP, reason, User-Agent), so a busy client no longer hides others on
+  the same machine. At most 10 user agents per IP and reason are logged separately
+  each minute; the rest share one line.
 - `mcp_index_search` and `mcp_index_get_tool` always came back empty on
   PostgreSQL, logging `column "mcp_servers" does not exist`: they used a
   Supabase-only embedded select. The staleness check read a nonexistent

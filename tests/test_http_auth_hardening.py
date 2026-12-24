@@ -137,6 +137,28 @@ def test_warn_log_truncates_overlong_path(warn, caplog):
     assert len(lines[0]) < 500
 
 
+@pytest.mark.parametrize(
+    ("agent", "logged"),
+    [
+        (b"curl/8.5.0", '"curl/8.5.0"'),
+        (b"", "-"),
+        (b"x\r\nWARNING forged\x1b[31m\x9b", '"x\\r\\nWARNING forged\\x1b[31m\\x9b"'),
+        (b'x" from 1.1.1.1 \\', '"x\\" from 1.1.1.1 \\\\"'),
+        (b"tool k1secret", '"tool [redacted]"'),
+        (b"A" * 5000, '"' + "A" * 120 + '...[truncated 4880 chars]"'),
+    ],
+)
+def test_warn_log_user_agent_is_untrusted(monkeypatch, caplog, agent, logged):
+    monkeypatch.setenv("LORE_API_KEY", "k1secret")
+    monkeypatch.setenv("LORE_API_AUTH_MODE", "warn")
+    mw = http_auth.BearerAuthMiddleware(_Inner())
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        _run(mw, _http_scope("/mcp", headers=[(b"user-agent", agent)]))
+    (line,) = _warn_lines(caplog)
+    assert line.endswith(f"; user-agent={logged}")
+    assert line.isprintable()
+
+
 def test_warn_log_escapes_method_and_client(warn, caplog):
     mw = http_auth.BearerAuthMiddleware(_Inner())
     scope = _http_scope("/mcp", method="GET\nX", client=("1.2.3.4\nforged", 1))
