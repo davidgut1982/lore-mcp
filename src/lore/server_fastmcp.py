@@ -284,7 +284,9 @@ def kb_add(
         "Search knowledge base. Lexical FTS5 (or LIKE fallback) by default; "
         "set semantic=true / hybrid=true / search_mode=hybrid to use vector "
         "embeddings + RRF fusion (requires LORE_SEMANTIC_SEARCH=true). "
-        "Results are re-ranked by a cross-encoder (LORE_RERANKER_ENABLED=true)."
+        "Results are re-ranked by a cross-encoder (LORE_RERANKER_ENABLED=true). "
+        "exclude_topics drops entries in those topics before top_k is applied "
+        "(ignores case; wins over topic)."
     )
 )
 def kb_search(
@@ -300,6 +302,7 @@ def kb_search(
     caller_agent: str | None = None,
     min_trust_score: float | None = None,
     min_score: float | None = None,
+    exclude_topics: list[str] | None = None,
 ) -> str:
     from lore import reranker as _reranker
 
@@ -316,6 +319,7 @@ def kb_search(
         caller_agent=caller_agent,
         min_trust_score=min_trust_score,
         min_score=min_score,
+        exclude_topics=exclude_topics,
     )
     # Apply cross-encoder reranking after initial retrieval.
     # Graceful fallback: if reranker is unreachable, original order is preserved.

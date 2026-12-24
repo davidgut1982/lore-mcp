@@ -375,6 +375,15 @@ _TOOL_DEFINITIONS = [
                         "filtering out deprecated or low-confidence facts."
                     ),
                 },
+                "exclude_topics": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Topics to leave out of the results, applied before top_k. "
+                        "Ignores case and surrounding whitespace; entries without a "
+                        "topic are kept. Wins over topic when both name the same topic."
+                    ),
+                },
             },
             "required": ["query"],
         },
@@ -1888,6 +1897,7 @@ def handle_kb_search(
     caller_agent: str = None,
     min_score: float = None,
     min_trust_score: float = None,
+    exclude_topics: list[str] = None,
 ) -> dict:
     """Search KB entries.
 
@@ -1909,6 +1919,13 @@ def handle_kb_search(
     below the threshold are excluded. Applied before ``min_score`` so the two
     filters compose. A row with no ``trust_score`` defaults to 1.0 (fully
     trusted) for backward compatibility. None (the default) disables the filter.
+
+    ``exclude_topics``: entries in these topics are dropped in SQL, before any
+    limit, in every mode and fallback. Matching ignores case and surrounding
+    whitespace; entries with a NULL topic are kept. ANDed with ``topic``, so
+    exclusion wins: a ``topic`` that is also excluded yields no results. None
+    (the default) or an empty list disables the filter; anything other than a
+    list of strings is an ``invalid_input`` error.
     """
     try:
         from lore import search as _search  # local import: tolerant of degraded envs
@@ -1949,6 +1966,17 @@ def handle_kb_search(
         if top_k_int < 1:
             return ResponseEnvelope.error(ErrorCodes.INVALID_INPUT, "top_k must be at least 1")
         top_k_int = min(200, top_k_int)
+        # A bare string would iterate as characters and silently filter nothing.
+        if exclude_topics is not None and not (
+            isinstance(exclude_topics, (list, tuple, set, frozenset))
+            and all(isinstance(t, str) for t in exclude_topics)
+        ):
+            return ResponseEnvelope.error(
+                ErrorCodes.INVALID_INPUT, "exclude_topics must be a list of strings"
+            )
+        excluded = (
+            _search.matching_topics(db.distinct_topics(), exclude_topics) if exclude_topics else []
+        )
 
         # Decide whether we can actually use the semantic/hybrid path.
         backend = os.getenv("DB_BACKEND", "").strip().lower()
@@ -1996,6 +2024,7 @@ def handle_kb_search(
                 top_k=top_k_int,
                 search_mode=effective_mode,
                 encode_query=_encode_query,
+                exclude_topics=excluded,
             )
             # Issue #14: drop low-confidence rows first so the two filters compose.
             results = _filter_by_min_trust_score(results, min_trust_score)
@@ -2034,6 +2063,7 @@ def handle_kb_search(
                 top_k=top_k_int,
                 search_mode=requested_mode,
                 encode_query=_encode_query_pg,
+                exclude_topics=excluded,
             )
             # Issue #14: drop low-confidence rows first so the two filters compose.
             results = _filter_by_min_trust_score(results, min_trust_score)
@@ -2057,7 +2087,7 @@ def handle_kb_search(
 
         # SQLite FTS5-only fast path (no embeddings required).
         if is_sqlite and requested_mode == "fts" and getattr(db, "fts5_available", False):
-            results = _search.fts5_search_sqlite(db, query, topic, top_k_int)
+            results = _search.fts5_search_sqlite(db, query, topic, top_k_int, excluded)
             # Strip content from response (consistent with hybrid path).
             results = [{k: v for k, v in r.items() if k != "content"} for r in results]
             # Issue #14: drop low-confidence rows first so the two filters compose.
@@ -2077,7 +2107,7 @@ def handle_kb_search(
 
         # PostgreSQL FTS-only path (uses the existing GIN index, no embeddings required).
         if is_postgres and requested_mode == "fts":
-            pg_rows = _search.fts_search_postgres(db, query, topic, top_k_int)
+            pg_rows = _search.fts_search_postgres(db, query, topic, top_k_int, excluded)
             pg_rows = [{k: v for k, v in r.items() if k != "content"} for r in pg_rows]
             # Issue #14: drop low-confidence rows first so the two filters compose.
             pg_rows = _filter_by_min_trust_score(pg_rows, min_trust_score)
@@ -2106,6 +2136,8 @@ def handle_kb_search(
 
         if topic:
             query_builder = query_builder.eq("topic", topic)
+        if excluded:
+            query_builder = query_builder.exclude_topics("topic", excluded)
 
         try:
             query_builder = query_builder.or_(f"title.wfts.{safe_query},content.wfts.{safe_query}")

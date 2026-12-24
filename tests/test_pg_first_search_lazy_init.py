@@ -282,7 +282,9 @@ def test_first_kb_search_on_fresh_client_is_hybrid_not_degraded(monkeypatch, fak
 
     seen: dict = {}
 
-    def _hybrid(db, query, topic=None, top_k=20, search_mode="hybrid", encode_query=None):
+    def _hybrid(
+        db, query, topic=None, top_k=20, search_mode="hybrid", encode_query=None, exclude_topics=()
+    ):
         seen["top_k"] = top_k
         seen["mode"] = search_mode
         return [{"kb_id": f"kb_{i}", "rrf_score": 1.0 / (i + 1)} for i in range(top_k)]
