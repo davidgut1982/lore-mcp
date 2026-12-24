@@ -72,8 +72,10 @@ kb_trim() {
 }
 
 # First non-empty, whitespace-trimmed entry of the comma-separated list $1.
+# Call it as $(kb_first_key ...): set -f (no globbing) must stay in the subshell.
 kb_first_key() {
     local entry IFS=,
+    set -f
     for entry in $1; do
         entry="$(kb_trim "$entry")"
         if [ -n "$entry" ]; then
@@ -89,6 +91,12 @@ kb_key_from_file() {
     local assign='^[[:space:]]*(export[[:space:]]+)?(LORE_API_KEY|LORE_MCP_URL)=(.*)$'
     local rest='[[:space:]]*([[:space:]]#.*)?$'
     local dquoted="^[[:space:]]*\"([^\"]*)\"$rest" squoted="^[[:space:]]*'([^']*)'$rest"
+    [ "$file" != /dev/null ] || return 0
+    # Regular files only: cat would hang on a FIFO.
+    if [ -e "$file" ] && [ ! -f "$file" ]; then
+        warn "cannot read $file; no API key sent"
+        return 0
+    fi
     # On failure $content is cat's error message. A file inside a directory we
     # may not enter is "Permission denied", which [ -e ] would call missing.
     if ! content=$(LC_ALL=C cat -- "$file" 2>&1); then
@@ -185,17 +193,21 @@ mcp_post() {
     if [ -n "$KB_AUTH_KEY" ]; then
         # -H @- reads the header from stdin, keeping the key out of argv / ps.
         auth_args=(-H @-)
-        # A proxy from the environment would see the file's key in cleartext.
-        if [ "$KB_AUTH_STATE" = "key set from file" ]; then auth_args+=(--noproxy '*'); fi
+        # The file's key must reach $KB_URL only: ignore .curlrc (connect-to,
+        # url, verbose...; -q only works as the first argument) and proxies.
+        if [ "$KB_AUTH_STATE" = "key set from file" ]; then
+            auth_args=(-q "${auth_args[@]}" --noproxy '*')
+        fi
     fi
     # ${arr[@]+"${arr[@]}"}: an empty array under `set -u` is an error on
     # bash < 4.4; this form expands to nothing instead.
-    raw=$(curl -sS --max-time "$timeout" -X POST "$KB_URL" \
+    raw=$(curl ${auth_args[@]+"${auth_args[@]}"} \
+        -sS --max-time "$timeout" -X POST "$KB_URL" \
         -H "Content-Type: application/json" \
-        ${auth_args[@]+"${auth_args[@]}"} \
         -d "$payload" <<<"Authorization: Bearer $KB_AUTH_KEY") || rc=$?
-    # Error paths below quote the response; never echo the key back.
-    if [ -n "$KB_AUTH_KEY" ]; then raw="${raw//"$KB_AUTH_KEY"/[redacted]}"; fi
+    # Never echo the key back. Under 8 characters it is no real key, and
+    # replacing it could corrupt the JSON.
+    if [ "${#KB_AUTH_KEY}" -ge 8 ]; then raw="${raw//"$KB_AUTH_KEY"/[redacted]}"; fi
     kb_xtrace_restore
     if [ "$rc" -ne 0 ]; then
         die "HTTP POST to $KB_URL failed (curl exit $rc)"
