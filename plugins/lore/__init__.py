@@ -19,7 +19,8 @@ Behavior:
 
 Config (config.yaml plugins.lore, or plugins/lore/config.json):
   recall_mode (default "hybrid"), write_frequency (default "turn"),
-  dedup_threshold (default calibrated float), lore_url.
+  dedup_threshold (default calibrated float), lore_url, lore_api_key
+  (optional; falls back to env LORE_API_KEY; sent as Authorization: Bearer).
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from .lore_client import (  # noqa: E402 - after hermes import guard
     DEFAULT_LORE_URL,
     LoreClient,
     add_or_update,
+    resolve_api_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -202,6 +204,7 @@ class LoreMemoryProvider(MemoryProvider):
     def __init__(self, config: dict | None = None):
         self._config = config or _load_plugin_config()
         self._lore_url = self._config.get("lore_url", DEFAULT_LORE_URL)
+        self._api_key = resolve_api_key(self._config)
         self._recall_mode = self._config.get("recall_mode", "hybrid")
         self._write_frequency = self._config.get("write_frequency", "turn")
         try:
@@ -243,7 +246,7 @@ class LoreMemoryProvider(MemoryProvider):
 
     def initialize(self, session_id: str, **kwargs) -> None:
         self._session_id = session_id or self._session_id
-        self._client = LoreClient(self._lore_url)
+        self._client = LoreClient(self._lore_url, api_key=self._api_key)
 
     def shutdown(self) -> None:
         # Best-effort flush of any unpersisted turns on clean exit.
@@ -704,6 +707,15 @@ class LoreMemoryProvider(MemoryProvider):
                 "key": "lore_url",
                 "description": "Base URL of the Lore KB-MCP server",
                 "default": DEFAULT_LORE_URL,
+            },
+            {
+                "key": "lore_api_key",
+                "description": (
+                    "Lore API key (LORE_API_KEY), sent as 'Authorization: Bearer'. "
+                    "Optional: leave blank if the server runs without auth"
+                ),
+                "secret": True,
+                "env_var": "LORE_API_KEY",
             },
             {
                 "key": "recall_mode",
