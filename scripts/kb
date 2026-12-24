@@ -24,6 +24,12 @@
 # sentinel-delimited block to append "outside" of. Any PVE write of etchosts
 # (hostname change, cluster edit, pvesh set /nodes/<n>/hosts) would silently
 # discard a hand-added entry. This script therefore does not depend on it.
+#
+# Auth: if LORE_API_KEY (or its alias KB_API_KEY) is set, every request sends
+# 'Authorization: Bearer <key>'. A comma-separated list (the server-side
+# rotation format) is accepted; the first non-empty entry is used. The header
+# reaches curl on stdin (here-string), so the key never appears in the process
+# list. With neither variable set, no Authorization header is sent.
 
 set -euo pipefail
 
@@ -34,6 +40,22 @@ export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 KB_HOST="${KB_HOST:-knowledge-mcp}"
 KB_PORT="${KB_PORT:-5555}"
 KB_FALLBACK_IP="${KB_FALLBACK_IP:-192.168.1.21}"
+
+# First non-empty, whitespace-trimmed entry of LORE_API_KEY, else KB_API_KEY.
+kb_api_key() {
+    local raw entry IFS=,
+    raw="${LORE_API_KEY:-${KB_API_KEY:-}}"
+    for entry in $raw; do
+        entry="${entry#"${entry%%[![:space:]]*}"}"
+        entry="${entry%"${entry##*[![:space:]]}"}"
+        if [ -n "$entry" ]; then
+            printf '%s' "$entry"
+            return
+        fi
+    done
+}
+KB_AUTH_KEY="$(kb_api_key)"
+if [ -n "$KB_AUTH_KEY" ]; then KB_AUTH_STATE="key set"; else KB_AUTH_STATE="no key"; fi
 
 if [ -n "${KB_URL:-}" ]; then
     :   # explicit override wins, including a deliberately bad URL for testing
@@ -60,6 +82,14 @@ Commands:
   kb tools                List all available MCP tools on the KB server
   kb help                 Show this message
 
+Environment:
+  KB_URL                  Full MCP endpoint (default: http://$KB_HOST:$KB_PORT/mcp,
+                          or $KB_FALLBACK_IP if that host does not resolve)
+  LORE_API_KEY            API key, sent as 'Authorization: Bearer <key>'. A comma
+                          list is accepted; the first entry is used. KB_API_KEY is
+                          an alias. Unset: no Authorization header is sent.
+                          Currently: $KB_AUTH_STATE.
+
 Examples:
   kb search disk space
   kb get kb_ed966f7ce3c8
@@ -76,9 +106,15 @@ EOF
 #   $1 = payload, $2 = curl --max-time seconds
 mcp_post() {
     local payload="$1" timeout="$2" raw rc=0
+    local auth_args=()
+    if [ -n "$KB_AUTH_KEY" ]; then
+        # -H @- reads the header from stdin, keeping the key out of argv / ps.
+        auth_args=(-H @-)
+    fi
     raw=$(curl -sS --max-time "$timeout" -X POST "$KB_URL" \
         -H "Content-Type: application/json" \
-        -d "$payload") || rc=$?
+        "${auth_args[@]}" \
+        -d "$payload" <<<"Authorization: Bearer $KB_AUTH_KEY") || rc=$?
     if [ "$rc" -ne 0 ]; then
         die "HTTP POST to $KB_URL failed (curl exit $rc)"
     fi

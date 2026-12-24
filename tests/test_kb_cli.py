@@ -10,6 +10,8 @@ Each test drives one of the four fixes:
 3. Multi-word free text (``kb search disk space``, ``kb list a b``) is sent as
    one value, not just the first word.
 4. ``kb add`` tags are trimmed and empty entries dropped.
+5. ``LORE_API_KEY`` / ``KB_API_KEY`` send ``Authorization: Bearer``; unset
+   sends no Authorization header (the fake server records headers).
 
 Requires bash, curl and jq on PATH; skipped otherwise.
 """
@@ -63,6 +65,10 @@ class _FakeMCPServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _FakeMCPHandler)
         self.calls: list[dict[str, Any]] = []
+        # Authorization header of each request (None when absent).
+        self.auth_headers: list[str | None] = []
+        # When set, requests without exactly this bearer token get a 401.
+        self.required_token: str | None = None
 
     @property
     def url(self) -> str:
@@ -75,6 +81,17 @@ class _FakeMCPHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (http.server API)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(body)
+        auth = self.headers.get("Authorization")
+        self.server.auth_headers.append(auth)
+        required = self.server.required_token
+        if required is not None and auth != f"Bearer {required}":
+            denied = b'{"error":"unauthorized"}'
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(denied)))
+            self.end_headers()
+            self.wfile.write(denied)
+            return
         params = body.get("params", {})
         text = json.dumps(_envelope(params.get("arguments", {}), params.get("name", "")))
         reply = json.dumps(
@@ -114,14 +131,17 @@ def _env(server: _FakeMCPServer) -> dict[str, str]:
 
 
 def _run_kb(
-    server: _FakeMCPServer, *args: str, stdin: str = ""
+    server: _FakeMCPServer,
+    *args: str,
+    stdin: str = "",
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(KB_SCRIPT), *args],
         input=stdin,
         capture_output=True,
         text=True,
-        env=_env(server),
+        env={**_env(server), **(extra_env or {})},
         timeout=20,
     )
 
@@ -239,3 +259,82 @@ def test_add_trims_tags_and_drops_empties(
         "content": "line one\nline two\n",
         "tags": expected,
     }
+
+
+# --- Auth: Authorization: Bearer from LORE_API_KEY / KB_API_KEY --------------
+
+
+def test_no_key_sends_no_authorization_header(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(fake_mcp, "get", "kb_123")
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == [None]
+
+
+def test_lore_api_key_sends_bearer(fake_mcp: _FakeMCPServer) -> None:
+    fake_mcp.required_token = "s3cret"
+    proc = _run_kb(fake_mcp, "get", "kb_123", extra_env={"LORE_API_KEY": "s3cret"})
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer s3cret"]
+
+
+def test_kb_api_key_alias_sends_bearer(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(fake_mcp, "search", "x", extra_env={"KB_API_KEY": "alias-key"})
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer alias-key"]
+
+
+def test_lore_api_key_wins_over_alias(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(
+        fake_mcp,
+        "search",
+        "x",
+        extra_env={"LORE_API_KEY": "primary", "KB_API_KEY": "alias"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer primary"]
+
+
+def test_comma_list_uses_first_trimmed_entry(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(fake_mcp, "search", "x", extra_env={"LORE_API_KEY": " , new-key , old-key"})
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer new-key"]
+
+
+def test_blank_key_sends_no_header(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(fake_mcp, "search", "x", extra_env={"LORE_API_KEY": "  ,  "})
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == [None]
+
+
+def test_tools_command_sends_bearer(fake_mcp: _FakeMCPServer) -> None:
+    _run_kb(fake_mcp, "tools", extra_env={"LORE_API_KEY": "k"})
+    assert fake_mcp.auth_headers and set(fake_mcp.auth_headers) == {"Bearer k"}
+
+
+def test_missing_key_against_enforcing_server_fails_loudly(fake_mcp: _FakeMCPServer) -> None:
+    fake_mcp.required_token = "s3cret"
+    proc = _run_kb(fake_mcp, "get", "kb_123")
+    assert proc.returncode == 1
+    assert "unauthorized" in proc.stderr
+
+
+def test_key_not_on_command_line(fake_mcp: _FakeMCPServer, tmp_path: Path) -> None:
+    """The key reaches curl via stdin, never as an argv element."""
+    log = tmp_path / "curl-argv.log"
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    real_curl = shutil.which("curl")
+    shim = shim_dir / "curl"
+    shim.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" >> "{log}"\nexec "{real_curl}" "$@"\n')
+    shim.chmod(0o755)
+    env = {"PATH": f"{shim_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    proc = _run_kb(fake_mcp, "get", "kb_1", extra_env={**env, "LORE_API_KEY": "argv-secret"})
+    assert proc.returncode == 0, proc.stderr
+    assert fake_mcp.auth_headers == ["Bearer argv-secret"]
+    assert "argv-secret" not in log.read_text()
+
+
+def test_help_documents_api_key(fake_mcp: _FakeMCPServer) -> None:
+    proc = _run_kb(fake_mcp, "help")
+    assert "LORE_API_KEY" in proc.stdout
+    assert "KB_API_KEY" in proc.stdout
