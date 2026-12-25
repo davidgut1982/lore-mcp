@@ -8,7 +8,9 @@ All notable changes to this project are documented here.
 - `kb_update` and `kb_delete` accept an optional `expected_updated_at`. The write
   happens only if the entry still has that `updated_at`, checked in the statement's
   WHERE clause; otherwise nothing is written and the error `conflict` returns
-  `current_updated_at`. Omitting it keeps the previous behaviour. No migration.
+  `current_updated_at`. Omitting it keeps the previous behaviour; `null` or an
+  empty string is `invalid_input`. No migration.
+- `kb_add` returns the new entry's `updated_at`, usable as `expected_updated_at`.
 - `scripts/kb` reads `LORE_API_KEY` from `/etc/lore/api.env` (or
   `LORE_API_ENV_FILE`) when no key is in the environment. The file is parsed,
   never sourced, and its key is only sent to the default URLs or the

@@ -31,15 +31,23 @@ kb_add(
 ```json
 {
   "ok": true,
-  "message": "Knowledge entry added successfully",
+  "error": null,
+  "message": "Added KB entry: REST Best Practices",
+  "env": "production",
   "data": {
-    "id": "kb_001234",
+    "kb_id": "kb_0123456789ab",
     "topic": "api-design",
-    "title": "REST Best Practices",
-    "created_at": "2025-03-29T10:30:00Z"
+    "author": null,
+    "source_type": null,
+    "trust_score": 1.0,
+    "embedded": true,
+    "updated_at": "2025-03-29T10:30:00.123456+00:00"
   }
 }
 ```
+
+`updated_at` is the stored value, identical to what `kb_get` returns. Pass it as
+`expected_updated_at` to `kb_update` or `kb_delete` without reading the entry first.
 
 **Error Conditions:**
 - `INVALID_INPUT`: Missing required parameters or invalid data types
@@ -154,7 +162,7 @@ Update the given fields of an entry; omitted fields keep their value.
 **Parameters:**
 - `kb_id` (required)
 - `title`, `content`, `topic`, `tags`, `verified`, `trust_score` (optional, at least one)
-- `expected_updated_at` (optional): the entry's `updated_at` exactly as `kb_get` returned it
+- `expected_updated_at` (optional): the entry's `updated_at` exactly as `kb_get` or `kb_add` returned it
 
 **Conditional update.** Without `expected_updated_at` the last writer wins. With it, the
 database compares the value and writes in a single statement, so of several writers holding
@@ -185,8 +193,9 @@ On a conflict, call `kb_get` and redo the change on the new content; resending w
 `data.entry.updated_at` is the value to use for the next conditional update.
 
 - Treat the value as opaque: do not round it or drop its fraction or offset.
-- `null` means the same as omitting it. Anything that is not an ISO 8601 timestamp returns
-  `invalid_input`; a missing entry returns `not_found`.
+- `null`, an empty string and anything else that is not an ISO 8601 timestamp return
+  `invalid_input` and write nothing. To write unconditionally, leave the parameter out.
+- A missing entry returns `not_found`.
 - Only `kb_update` changes `updated_at`. Embedding backfills and searches do not. SQL run
   directly against the database is detected only if it sets `updated_at` too.
 

@@ -15,6 +15,11 @@ def current_env() -> str:
     return os.getenv("LORE_ENV", "production").strip().lower()
 
 
+# Default of tool parameters where an omitted argument and an explicit null mean
+# different things. Compare with ``is``.
+OMITTED: Any = object()
+
+
 class ResponseEnvelope:
     """Standard response envelope for all tools."""
 

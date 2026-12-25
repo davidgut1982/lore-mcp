@@ -953,16 +953,8 @@
           'type': 'boolean',
         }),
         'expected_updated_at': dict({
-          'anyOf': list([
-            dict({
-              'type': 'string',
-            }),
-            dict({
-              'type': 'null',
-            }),
-          ]),
-          'default': None,
-          'description': "Optional. The entry's updated_at as returned by kb_get. The write happens only if the entry still has this updated_at; otherwise nothing is written and the error 'conflict' returns current_updated_at. Omit to write unconditionally.",
+          'description': "Optional. The entry's updated_at as returned by kb_get or kb_add. The write happens only if the entry still has this updated_at; otherwise nothing is written and the error 'conflict' returns current_updated_at. Omit to write unconditionally; null or an empty string is rejected.",
+          'type': 'string',
         }),
         'kb_id': dict({
           'type': 'string',
@@ -1483,16 +1475,8 @@
           'default': None,
         }),
         'expected_updated_at': dict({
-          'anyOf': list([
-            dict({
-              'type': 'string',
-            }),
-            dict({
-              'type': 'null',
-            }),
-          ]),
-          'default': None,
-          'description': "Optional. The entry's updated_at as returned by kb_get. The write happens only if the entry still has this updated_at; otherwise nothing is written and the error 'conflict' returns current_updated_at. Omit to write unconditionally.",
+          'description': "Optional. The entry's updated_at as returned by kb_get or kb_add. The write happens only if the entry still has this updated_at; otherwise nothing is written and the error 'conflict' returns current_updated_at. Omit to write unconditionally; null or an empty string is rejected.",
+          'type': 'string',
         }),
         'kb_id': dict({
           'type': 'string',

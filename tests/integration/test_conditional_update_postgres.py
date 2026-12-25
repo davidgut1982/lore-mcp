@@ -6,6 +6,7 @@ No embedding model needed. Every test uses its own entry and removes it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -71,9 +72,6 @@ def db(monkeypatch, embedded):
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"Cannot connect to PostgreSQL: {exc}")
     monkeypatch.setattr(srv, "db", per_thread)
-    # Other test modules reload lore.server, which would leave the FastMCP wrapper
-    # holding the old "verified omitted" sentinel.
-    monkeypatch.setattr(srv, "_VERIFIED_SENTINEL", fm._VERIFIED_SENTINEL)
     yield per_thread
     per_thread.close_all()
 
@@ -155,6 +153,38 @@ def test_omitted_updates_unconditionally(db, kb_id, embedded):
     assert _get(kb_id)["content"] == "v2"
     assert _get(kb_id)["updated_at"] != before
     assert embedded == ["v2"]
+
+
+def _via_fastmcp(tool: str, arguments: dict) -> dict:
+    return json.loads(asyncio.run(fm.mcp.call_tool(tool, arguments)).content[0].text)
+
+
+def _via_dispatcher(tool: str, arguments: dict) -> dict:
+    return json.loads(asyncio.run(srv.call_tool(tool, arguments))[0].text)
+
+
+@pytest.mark.parametrize("call", [_via_fastmcp, _via_dispatcher])
+@pytest.mark.parametrize("value", [None, ""])
+def test_null_or_empty_is_invalid_input_and_changes_nothing(db, kb_id, embedded, call, value):
+    before = _row(db, kb_id)
+    token = {"kb_id": kb_id, "expected_updated_at": value}
+    assert call("kb_update", {**token, "content": "x"})["error"] == "invalid_input"
+    assert call("kb_delete", {**token, "confirm": True})["error"] == "invalid_input"
+    assert _row(db, kb_id) == before
+    assert embedded == []
+
+
+@pytest.mark.parametrize("call", [_via_fastmcp, _via_dispatcher])
+def test_kb_add_returns_a_usable_token(db, call):
+    added = call("kb_add", {"topic": "_test_cas", "title": "New", "content": "v1"})["data"]
+    kb_id, token = added["kb_id"], added["updated_at"]
+    try:
+        assert token == call("kb_get", {"kb_id": kb_id})["data"]["updated_at"]
+        update = {"kb_id": kb_id, "content": "v2", "expected_updated_at": token}
+        assert call("kb_update", update)["ok"] is True
+        assert call("kb_update", update)["error"] == "conflict"
+    finally:
+        _sql(db, "DELETE FROM knowledge.kb_entries WHERE kb_id = %s", (kb_id,))
 
 
 def test_malformed_and_missing(db, kb_id):

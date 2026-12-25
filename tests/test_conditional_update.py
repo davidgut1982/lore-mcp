@@ -13,6 +13,7 @@ import threading
 from datetime import datetime
 
 import pytest
+from starlette.testclient import TestClient
 
 import lore.server as srv
 import lore.server_fastmcp as fm
@@ -42,9 +43,6 @@ def db(tmp_path, monkeypatch, embedded):
     monkeypatch.setenv("DB_BACKEND", "sqlite")
     client = SqliteClient(db_path=str(tmp_path / "kb.db"))
     monkeypatch.setattr(srv, "db", client)
-    # Other test modules reload lore.server, which would leave the FastMCP wrapper
-    # holding the old "verified omitted" sentinel.
-    monkeypatch.setattr(srv, "_VERIFIED_SENTINEL", fm._VERIFIED_SENTINEL)
     client.table("knowledge.kb_entries").insert(
         {"kb_id": "kb_1", "topic": "t", "title": "Title", "content": "original"}
     ).execute()
@@ -56,6 +54,11 @@ def _call(tool: str, **arguments) -> dict:
     """Call a tool the way a client does: JSON in, JSON out."""
     result = asyncio.run(fm.mcp.call_tool(tool, json.loads(json.dumps(arguments))))
     return json.loads(result.content[0].text)
+
+
+def _call_dispatcher(tool: str, **arguments) -> dict:
+    """The same through the older dispatcher, lore.server.call_tool."""
+    return json.loads(asyncio.run(srv.call_tool(tool, arguments))[0].text)
 
 
 def _row(db) -> dict:
@@ -108,10 +111,9 @@ def test_two_updates_within_one_second_are_told_apart(db):
         token = resp["data"]["entry"]["updated_at"]
 
 
-@pytest.mark.parametrize("extra", [{}, {"expected_updated_at": None}])
-def test_omitted_or_null_updates_unconditionally(db, embedded, extra):
+def test_omitted_updates_unconditionally(db, embedded):
     before = _row(db)["updated_at"]
-    resp = _call("kb_update", kb_id="kb_1", content="v2", **extra)
+    resp = _call("kb_update", kb_id="kb_1", content="v2")
     assert resp["ok"] is True
     assert set(resp["data"]) == {"kb_id", "updated_fields", "entry", "re_embedded"}
     assert _row(db)["content"] == "v2"
@@ -119,14 +121,14 @@ def test_omitted_or_null_updates_unconditionally(db, embedded, extra):
     assert embedded == ["v2"]
 
 
-@pytest.mark.parametrize("value", ["", "yesterday", "2026-13-01T00:00:00Z", "1735000000"])
+@pytest.mark.parametrize("call", [_call, _call_dispatcher])
+@pytest.mark.parametrize("value", [None, "", "yesterday", "2026-13-01T00:00:00Z", "1735000000"])
 @pytest.mark.parametrize("tool", ["kb_update", "kb_delete"])
-def test_malformed_value_is_invalid_input(db, embedded, tool, value):
+def test_null_or_malformed_value_is_invalid_input(db, embedded, tool, value, call):
     before = _row(db)
     arguments = {"content": "x"} if tool == "kb_update" else {"confirm": True}
-    resp = _call(tool, kb_id="kb_1", expected_updated_at=value, **arguments)
+    resp = call(tool, kb_id="kb_1", expected_updated_at=value, **arguments)
     assert resp["error"] == "invalid_input"
-    assert "expected_updated_at" in resp["message"]
     assert _row(db) == before
     assert embedded == []
 
@@ -134,6 +136,48 @@ def test_malformed_value_is_invalid_input(db, embedded, tool, value):
 def test_non_string_value_is_invalid_input(db):
     resp = srv.handle_kb_update(kb_id="kb_1", content="x", expected_updated_at=1735000000)
     assert resp["error"] == "invalid_input"
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/jsonrpc"])
+def test_null_over_http_is_an_invalid_input_envelope(db, monkeypatch, path):
+    """The client gets the normal envelope, not a JSON-RPC transport error."""
+    monkeypatch.delenv("LORE_API_KEY", raising=False)
+    before = _row(db)
+    arguments = {"kb_id": "kb_1", "content": "x", "expected_updated_at": None}
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "kb_update", "arguments": arguments},
+    }
+    body = TestClient(fm.build_http_app()).post(path, json=request).json()
+    assert json.loads(body["result"]["content"][0]["text"])["error"] == "invalid_input"
+    assert _row(db) == before
+
+
+@pytest.mark.parametrize("call", [_call, _call_dispatcher])
+def test_omitted_is_unconditional_on_both_dispatch_paths(db, call):
+    assert call("kb_update", kb_id="kb_1", content="v2")["ok"] is True
+    assert call("kb_delete", kb_id="kb_1", confirm=True)["ok"] is True
+
+
+@pytest.mark.parametrize("call", [_call, _call_dispatcher])
+def test_kb_add_returns_a_usable_token(db, call):
+    added = call("kb_add", topic="t", title="New", content="v1")["data"]
+    assert set(added) == {
+        "kb_id",
+        "topic",
+        "author",
+        "source_type",
+        "trust_score",
+        "embedded",
+        "updated_at",
+    }
+    kb_id, token = added["kb_id"], added["updated_at"]
+    assert token == call("kb_get", kb_id=kb_id)["data"]["updated_at"]
+    assert call("kb_update", kb_id=kb_id, content="v2", expected_updated_at=token)["ok"]
+    stale = call("kb_delete", kb_id=kb_id, confirm=True, expected_updated_at=token)
+    assert stale["error"] == "conflict"
 
 
 def test_missing_entry_is_not_found(db):
@@ -236,8 +280,95 @@ def test_sqlite_race_between_two_connections_has_one_winner(db, tmp_path):
         rival.close()
 
 
+class _RacingDb:
+    """One connection per thread; both writers reach their UPDATE before either runs.
+
+    The barrier sits where the handler starts building its UPDATE, so whatever it
+    checked by reading beforehand was true for both.
+    """
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._local = threading.local()
+        self._barrier = threading.Barrier(2, timeout=10)
+
+    def table(self, name):
+        if not hasattr(self._local, "client"):
+            self._local.client = SqliteClient(db_path=self._path)
+        query = self._local.client.table(name)
+        real_update = query.update
+
+        def update(data):
+            self._barrier.wait()
+            return real_update(data)
+
+        query.update = update
+        return query
+
+    def close(self) -> None:
+        self._local.client.close()
+
+
+def test_handler_update_race_has_exactly_one_winner(db, tmp_path, monkeypatch, embedded):
+    """Fails if the handler compares by reading first and then writes."""
+    token = _row(db)["updated_at"]
+    racing = _RacingDb(str(tmp_path / "kb.db"))
+    monkeypatch.setattr(srv, "db", racing)
+    results: dict[str, dict] = {}
+
+    def write(name: str) -> None:
+        try:
+            results[name] = _call(
+                "kb_update", kb_id="kb_1", content=name, expected_updated_at=token
+            )
+        finally:
+            racing.close()
+
+    writers = [threading.Thread(target=write, args=(name,)) for name in ("alice", "bob")]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join(timeout=20)
+
+    winners = [name for name, resp in results.items() if resp["ok"]]
+    losers = [name for name, resp in results.items() if resp["error"] == "conflict"]
+    assert (len(winners), len(losers)) == (1, 1), results
+    final = _row(db)
+    assert final["content"] == winners[0]
+    assert results[losers[0]]["data"]["current_updated_at"] == final["updated_at"]
+    assert embedded == [winners[0]]
+
+
+def test_handler_delete_loses_to_an_update_after_its_reads(db, tmp_path, monkeypatch, embedded):
+    """Another connection updates the entry just before the handler's DELETE."""
+    token = _row(db)["updated_at"]
+    rival = SqliteClient(db_path=str(tmp_path / "kb.db"))
+    real_table = db.table
+
+    def table(name):
+        query = real_table(name)
+        real_delete = query.delete
+
+        def delete():
+            rival.table(name).update({"content": "theirs"}).eq("kb_id", "kb_1").execute()
+            return real_delete()
+
+        query.delete = delete
+        return query
+
+    monkeypatch.setattr(db, "table", table)
+    resp = _call("kb_delete", kb_id="kb_1", confirm=True, expected_updated_at=token)
+    rival.close()
+    assert resp["error"] == "conflict"
+    assert _row(db)["content"] == "theirs"
+    assert embedded == []
+
+
 @pytest.mark.parametrize("tool", ["kb_update", "kb_delete"])
-def test_schema_exposes_the_optional_parameter(tool):
-    schema = srv._TOOL_SCHEMA_MAP[tool]
-    assert "expected_updated_at" in schema["properties"]
-    assert "expected_updated_at" not in schema["required"]
+def test_schema_publishes_an_optional_string(tool):
+    """Both schemas say the same: a string or nothing, never null."""
+    fastmcp_tool = asyncio.run(fm.mcp.get_tool(tool))
+    expected = {"type": "string", "description": srv.EXPECTED_UPDATED_AT_DESCRIPTION}
+    for schema in (srv._TOOL_SCHEMA_MAP[tool], fastmcp_tool.parameters):
+        assert schema["properties"]["expected_updated_at"] == expected
+        assert "expected_updated_at" not in schema["required"]

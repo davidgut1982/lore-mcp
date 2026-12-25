@@ -41,7 +41,7 @@ from .db_client import DatabaseBackend, get_db_client, sqlite_timestamp
 from .doc_processor import DocumentProcessor
 from .env_config import get_env, require_env
 from .mcp_index_scanner import MCPIndexScanner
-from .response import ErrorCodes, ResponseEnvelope
+from .response import OMITTED, ErrorCodes, ResponseEnvelope
 
 # Initialize logging
 logging.basicConfig(
@@ -249,9 +249,10 @@ def _coerce_arguments(arguments: dict, schema: dict) -> dict:
 
 # Shared by kb_update and kb_delete, here and in lore.server_fastmcp.
 EXPECTED_UPDATED_AT_DESCRIPTION = (
-    "Optional. The entry's updated_at as returned by kb_get. The write happens only if "
+    "Optional. The entry's updated_at as returned by kb_get or kb_add. The write happens only if "
     "the entry still has this updated_at; otherwise nothing is written and the error "
-    "'conflict' returns current_updated_at. Omit to write unconditionally."
+    "'conflict' returns current_updated_at. Omit to write unconditionally; "
+    "null or an empty string is rejected."
 )
 
 # Module-level tool definitions used by both list_tools() and _get_tool_schema().
@@ -1722,7 +1723,9 @@ def handle_kb_add(
             "trust_score": float(trust_score),
         }
 
-        db.table("knowledge.kb_entries").insert(entry).execute()
+        inserted = db.table("knowledge.kb_entries").insert(entry).execute()
+        # As stored, so it equals kb_get's and works as expected_updated_at.
+        updated_at = inserted.data[0].get("updated_at") if inserted.data else None
 
         # Best-effort embed at write time. The KB entry succeeds even if the
         # embedder fails (e.g. model download in flight). Backfill recovers.
@@ -1739,6 +1742,7 @@ def handle_kb_add(
                 "source_type": source_type,
                 "trust_score": float(trust_score),
                 "embedded": embedded,
+                "updated_at": updated_at,
             },
         )
     except Exception as e:
@@ -2567,18 +2571,19 @@ def handle_kb_list(topic: str = None, limit: int = 100, offset: int = 0, **kwarg
         return ResponseEnvelope.error(ErrorCodes.UNEXPECTED_EXCEPTION, str(e))
 
 
-_VERIFIED_SENTINEL = object()
+_VERIFIED_SENTINEL = OMITTED
 
 
-def _expected_updated_at_values(value: str | None) -> tuple[list[str], dict | None]:
+def _expected_updated_at_values(value: Any) -> tuple[list[str], dict | None]:
     """Parse ``expected_updated_at`` into ``(values_to_match, error_envelope)``.
 
     The values go into the statement's WHERE clause. PostgreSQL compares them as
     timestamps; SQLite stores text, so its own spelling is included as well,
-    letting a client send an equivalent form (``+00:00`` for ``Z``). None means
-    no condition.
+    letting a client send an equivalent form (``+00:00`` for ``Z``). Only OMITTED
+    means no condition: None is an error, because a client whose token is missing
+    by mistake must not end up overwriting unconditionally.
     """
-    if value is None:
+    if value is OMITTED:
         return [], None
     try:
         parsed = datetime.fromisoformat(value)
@@ -2589,7 +2594,8 @@ def _expected_updated_at_values(value: str | None) -> tuple[list[str], dict | No
     except (TypeError, ValueError, OverflowError):
         return [], ResponseEnvelope.error(
             ErrorCodes.INVALID_INPUT,
-            "expected_updated_at must be an ISO 8601 timestamp, as returned by kb_get",
+            "expected_updated_at must be an ISO 8601 timestamp, as returned by kb_get. "
+            "Omit it to write unconditionally.",
         )
 
 
@@ -2625,7 +2631,7 @@ def handle_kb_update(
     verified: Any = _VERIFIED_SENTINEL,
     trust_score: float = None,
     entry_id: str = None,
-    expected_updated_at: str | None = None,
+    expected_updated_at: str = OMITTED,
     **kwargs,
 ) -> dict:
     """Update existing KB entry with partial updates support.
@@ -2792,7 +2798,7 @@ def handle_kb_delete(
     kb_id: str = None,
     confirm: bool = False,
     entry_id: str = None,
-    expected_updated_at: str | None = None,
+    expected_updated_at: str = OMITTED,
 ) -> dict:
     """Delete existing KB entry from database with safety confirmation.
 
