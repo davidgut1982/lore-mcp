@@ -147,6 +147,58 @@ kb_get(kb_id="kb_001234")
 
 ---
 
+### `kb_update`
+
+Update the given fields of an entry; omitted fields keep their value.
+
+**Parameters:**
+- `kb_id` (required)
+- `title`, `content`, `topic`, `tags`, `verified`, `trust_score` (optional, at least one)
+- `expected_updated_at` (optional): the entry's `updated_at` exactly as `kb_get` returned it
+
+**Conditional update.** Without `expected_updated_at` the last writer wins. With it, the
+database compares the value and writes in a single statement, so of several writers holding
+the same value exactly one succeeds:
+
+```json
+{"kb_id": "kb_abc123", "content": "new text", "expected_updated_at": "2025-03-28T10:30:00.123456+00:00"}
+```
+
+If the entry changed in the meantime nothing is written, and the response is:
+
+```json
+{
+  "ok": false,
+  "error": "conflict",
+  "message": "KB entry kb_abc123 changed since expected_updated_at; nothing was written. Re-read it with kb_get, then retry.",
+  "env": "production",
+  "data": {
+    "kb_id": "kb_abc123",
+    "expected_updated_at": "2025-03-28T10:30:00.123456+00:00",
+    "current_updated_at": "2025-03-28T10:31:07.654321+00:00"
+  }
+}
+```
+
+On a conflict, call `kb_get` and redo the change on the new content; resending with
+`current_updated_at` alone would overwrite the other writer. On success,
+`data.entry.updated_at` is the value to use for the next conditional update.
+
+- Treat the value as opaque: do not round it or drop its fraction or offset.
+- `null` means the same as omitting it. Anything that is not an ISO 8601 timestamp returns
+  `invalid_input`; a missing entry returns `not_found`.
+- Only `kb_update` changes `updated_at`. Embedding backfills and searches do not. SQL run
+  directly against the database is detected only if it sets `updated_at` too.
+
+---
+
+### `kb_delete`
+
+Delete an entry and its embedding. Requires `confirm=true`. Accepts `expected_updated_at`
+with the same meaning and the same `conflict` response as `kb_update`.
+
+---
+
 ### `kb_list`
 
 List knowledge entries by topic with pagination.
@@ -927,6 +979,7 @@ Rebuild the MCP index by scanning configured servers.
 |------|-------------|---------------|
 | `INVALID_INPUT` | Invalid parameters | Missing required fields, wrong types |
 | `NOT_FOUND` | Resource not found | Invalid ID, deleted entry |
+| `conflict` | Entry changed since `expected_updated_at`; nothing written | Another writer updated it first |
 | `STORAGE_ERROR` | Database/storage issue | Connection failed, disk full |
 | `VALIDATION_ERROR` | Data validation failed | Content too large, invalid format |
 | `PERMISSION_DENIED` | Access denied | File permissions, authentication |
