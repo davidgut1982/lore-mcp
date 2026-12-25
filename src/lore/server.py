@@ -35,13 +35,13 @@ from mcp import types
 
 from . import __version__ as _PACKAGE_VERSION
 from . import telemetry
-from .db_client import DatabaseBackend, get_db_client
+from .db_client import DatabaseBackend, get_db_client, sqlite_timestamp
 
 # Import document processor and MCP scanner
 from .doc_processor import DocumentProcessor
 from .env_config import get_env, require_env
 from .mcp_index_scanner import MCPIndexScanner
-from .response import ErrorCodes, ResponseEnvelope
+from .response import OMITTED, ErrorCodes, ResponseEnvelope
 
 # Initialize logging
 logging.basicConfig(
@@ -247,6 +247,14 @@ def _coerce_arguments(arguments: dict, schema: dict) -> dict:
 # Tool Registration
 # =============================================================================
 
+# Shared by kb_update and kb_delete, here and in lore.server_fastmcp.
+EXPECTED_UPDATED_AT_DESCRIPTION = (
+    "Optional. The entry's updated_at as returned by kb_get or kb_add. The write happens only if "
+    "the entry still has this updated_at; otherwise nothing is written and the error "
+    "'conflict' returns current_updated_at. Omit to write unconditionally; "
+    "null or an empty string is rejected."
+)
+
 # Module-level tool definitions used by both list_tools() and _get_tool_schema().
 # Keeping them here avoids duplicating schemas and enables synchronous schema
 # lookups inside call_tool() for the array-coercion fix.
@@ -441,7 +449,8 @@ _TOOL_DEFINITIONS = [
     types.Tool(
         name="kb_update",
         description=(
-            "Update existing KB entry content, title, topic, tags, verified state, and trust_score"
+            "Update existing KB entry content, title, topic, tags, verified state, and "
+            "trust_score. Pass expected_updated_at to avoid overwriting another writer's change."
         ),
         input_schema={
             "type": "object",
@@ -468,6 +477,10 @@ _TOOL_DEFINITIONS = [
                         "leave the existing trust_score unchanged."
                     ),
                 },
+                "expected_updated_at": {
+                    "type": "string",
+                    "description": EXPECTED_UPDATED_AT_DESCRIPTION,
+                },
             },
             "required": ["kb_id"],
         },
@@ -483,6 +496,10 @@ _TOOL_DEFINITIONS = [
                     "type": "boolean",
                     "description": "Confirmation flag for safety",
                     "default": False,
+                },
+                "expected_updated_at": {
+                    "type": "string",
+                    "description": EXPECTED_UPDATED_AT_DESCRIPTION,
                 },
             },
             "required": ["kb_id"],
@@ -1706,7 +1723,9 @@ def handle_kb_add(
             "trust_score": float(trust_score),
         }
 
-        db.table("knowledge.kb_entries").insert(entry).execute()
+        inserted = db.table("knowledge.kb_entries").insert(entry).execute()
+        # As stored, so it equals kb_get's and works as expected_updated_at.
+        updated_at = inserted.data[0].get("updated_at") if inserted.data else None
 
         # Best-effort embed at write time. The KB entry succeeds even if the
         # embedder fails (e.g. model download in flight). Backfill recovers.
@@ -1723,6 +1742,7 @@ def handle_kb_add(
                 "source_type": source_type,
                 "trust_score": float(trust_score),
                 "embedded": embedded,
+                "updated_at": updated_at,
             },
         )
     except Exception as e:
@@ -2551,7 +2571,55 @@ def handle_kb_list(topic: str = None, limit: int = 100, offset: int = 0, **kwarg
         return ResponseEnvelope.error(ErrorCodes.UNEXPECTED_EXCEPTION, str(e))
 
 
-_VERIFIED_SENTINEL = object()
+_VERIFIED_SENTINEL = OMITTED
+
+
+def _expected_updated_at_values(value: Any) -> tuple[list[str], dict | None]:
+    """Parse ``expected_updated_at`` into ``(values_to_match, error_envelope)``.
+
+    The values go into the statement's WHERE clause. PostgreSQL compares them as
+    timestamps; SQLite stores text, so its own spelling is included as well,
+    letting a client send an equivalent form (``+00:00`` for ``Z``). Only OMITTED
+    means no condition: None is an error, because a client whose token is missing
+    by mistake must not end up overwriting unconditionally.
+    """
+    if value is OMITTED:
+        return [], None
+    try:
+        parsed = datetime.fromisoformat(value)
+        values = [parsed.isoformat()]
+        if parsed.tzinfo is not None:
+            values.append(sqlite_timestamp(parsed))
+        return values, None
+    except (TypeError, ValueError, OverflowError):
+        return [], ResponseEnvelope.error(
+            ErrorCodes.INVALID_INPUT,
+            "expected_updated_at must be an ISO 8601 timestamp, as returned by kb_get. "
+            "Omit it to write unconditionally.",
+        )
+
+
+def _conflict_response(kb_id: str, expected_updated_at: str) -> dict:
+    """Explain why a conditional write matched no row: entry gone, or changed."""
+    current = (
+        db.table("knowledge.kb_entries")
+        .select("updated_at")
+        .eq("kb_id", kb_id)
+        .maybe_single()
+        .execute()
+    )
+    if not current or not current.data:
+        return ResponseEnvelope.error(ErrorCodes.NOT_FOUND, f"KB entry not found: {kb_id}")
+    return ResponseEnvelope.error(
+        ErrorCodes.CONFLICT,
+        f"KB entry {kb_id} changed since expected_updated_at; nothing was written. "
+        "Re-read it with kb_get, then retry.",
+        {
+            "kb_id": kb_id,
+            "expected_updated_at": expected_updated_at,
+            "current_updated_at": current.data["updated_at"],
+        },
+    )
 
 
 def handle_kb_update(
@@ -2563,6 +2631,7 @@ def handle_kb_update(
     verified: Any = _VERIFIED_SENTINEL,
     trust_score: float = None,
     entry_id: str = None,
+    expected_updated_at: str = OMITTED,
     **kwargs,
 ) -> dict:
     """Update existing KB entry with partial updates support.
@@ -2579,6 +2648,10 @@ def handle_kb_update(
     ``trust_score`` (Issue #14) accepts a number in [0.0, 1.0]. Omit it (leave
     None) to leave the existing confidence unchanged; out-of-range values are
     rejected with an invalid_input envelope.
+
+    ``expected_updated_at`` makes the update conditional: it is part of the
+    UPDATE's WHERE clause, so if the entry has changed nothing is written (nor
+    re-embedded) and a ``conflict`` envelope carries ``current_updated_at``.
     """
     import psycopg2
 
@@ -2598,6 +2671,10 @@ def handle_kb_update(
             f"Unsupported field(s): {unsupported}. Use title, content, topic, tags, "
             "verified, or trust_score.",
         )
+
+    expected_values, err = _expected_updated_at_values(expected_updated_at)
+    if err is not None:
+        return err
 
     # BUG-3: accept kb_id as the primary param name; fall back to entry_id.
     entry_id = kb_id or entry_id
@@ -2663,11 +2740,17 @@ def handle_kb_update(
         # translate it into a clean invalid_input response instead of leaking
         # the raw SQL error as an unexpected_exception.
         try:
-            db.table("knowledge.kb_entries").update(update_data).eq("kb_id", entry_id).execute()
+            query = db.table("knowledge.kb_entries").update(update_data).eq("kb_id", entry_id)
+            if expected_values:
+                query = query.in_("updated_at", expected_values)
+            written = query.execute()
         except psycopg2.ProgrammingError:
             return ResponseEnvelope.error(ErrorCodes.INVALID_INPUT, "Field not supported")
 
-        # Fetch and return the updated entry
+        if expected_values and not written.data:
+            return _conflict_response(entry_id, expected_updated_at)
+
+        # Fetch the updated entry (the latest version, which is what to embed)
         updated_result = (
             db.table("knowledge.kb_entries")
             .select("*")
@@ -2693,12 +2776,15 @@ def handle_kb_update(
             )
 
         updated_fields = list(update_data.keys())
+        # A conditional caller uses entry.updated_at as its next token, so return
+        # the row this UPDATE wrote: the re-read may already be someone else's.
+        entry = written.data[0] if expected_values else updated_result.data
         return ResponseEnvelope.success(
             f"Updated KB entry '{existing_entry['title']}' (fields: {', '.join(updated_fields)})",
             {
                 "kb_id": entry_id,
                 "updated_fields": updated_fields,
-                "entry": updated_result.data,
+                "entry": entry,
                 "re_embedded": re_embedded,
             },
         )
@@ -2708,17 +2794,26 @@ def handle_kb_update(
         return ResponseEnvelope.error(ErrorCodes.UNEXPECTED_EXCEPTION, str(e))
 
 
-def handle_kb_delete(kb_id: str = None, confirm: bool = False, entry_id: str = None) -> dict:
+def handle_kb_delete(
+    kb_id: str = None,
+    confirm: bool = False,
+    entry_id: str = None,
+    expected_updated_at: str = OMITTED,
+) -> dict:
     """Delete existing KB entry from database with safety confirmation.
 
     The entry is identified by ``kb_id`` (preferred, matching the rest of the
     KB API); ``entry_id`` is accepted as a deprecated fallback (BUG-3).
 
     Requires explicit confirmation for safety. Deletes entry and associated embeddings.
-    Returns deleted entry details for audit trail.
+    Returns deleted entry details for audit trail. ``expected_updated_at`` makes
+    the delete conditional, exactly as in ``handle_kb_update``.
     """
     # BUG-3: accept kb_id as the primary param name; fall back to entry_id.
     entry_id = kb_id or entry_id
+    expected_values, err = _expected_updated_at_values(expected_updated_at)
+    if err is not None:
+        return err
     try:
         if not entry_id:
             return ResponseEnvelope.error(ErrorCodes.INVALID_INPUT, "kb_id is required")
@@ -2748,7 +2843,15 @@ def handle_kb_delete(kb_id: str = None, confirm: bool = False, entry_id: str = N
         # Delete the entry FIRST. SQLite vec0 tables don't support FK cascade,
         # but the embedding_meta row will cascade via the regular ON DELETE CASCADE
         # since it references knowledge_kb_entries.
-        db.table("knowledge.kb_entries").delete().eq("kb_id", entry_id).execute()
+        query = db.table("knowledge.kb_entries").delete().eq("kb_id", entry_id)
+        if expected_values:
+            query = query.in_("updated_at", expected_values)
+        deleted = query.execute()
+        if expected_values:
+            if not deleted.data:
+                return _conflict_response(entry_id, expected_updated_at)
+            # The row actually deleted; the read above may predate it.
+            deleted_entry = deleted.data[0]
 
         # Then clean up the vec0 row (and meta row defensively, in case PRAGMA
         # foreign_keys is off on this connection).

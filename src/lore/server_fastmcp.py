@@ -49,6 +49,7 @@ from fastmcp.server.middleware.middleware import (
 )
 from fastmcp.tools import ToolResult
 from pydantic import Field
+from pydantic.json_schema import SkipJsonSchema
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -68,7 +69,7 @@ from lore.http_auth import (
     log_auth_startup,
     warn_if_insecure_bind,
 )
-from lore.response import ErrorCodes, ResponseEnvelope
+from lore.response import OMITTED, ErrorCodes, ResponseEnvelope
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -86,6 +87,12 @@ warnings.filterwarnings(
 # Sentinel reused verbatim from lore.server so kb_update can distinguish
 # "argument omitted" (leave unchanged) from "verified=null" (reset).
 _VERIFIED_SENTINEL = _srv._VERIFIED_SENTINEL
+
+# Published as a plain optional string. None is still let through to the handler,
+# which answers with an invalid_input envelope instead of a transport error.
+_ExpectedUpdatedAt = Annotated[
+    str | SkipJsonSchema[None], Field(description=_srv.EXPECTED_UPDATED_AT_DESCRIPTION)
+]
 
 
 def _json(result: dict) -> str:
@@ -359,7 +366,8 @@ def kb_list(topic: str | None = None, limit: int = 100, offset: int = 0) -> str:
 
 @mcp.tool(
     description=(
-        "Update existing KB entry content, title, topic, tags, verified state, and trust_score"
+        "Update existing KB entry content, title, topic, tags, verified state, and "
+        "trust_score. Pass expected_updated_at to avoid overwriting another writer's change."
     )
 )
 def kb_update(
@@ -370,6 +378,7 @@ def kb_update(
     topic: str | None = None,
     verified: bool | None = _VERIFIED_SENTINEL,
     trust_score: float | None = None,
+    expected_updated_at: _ExpectedUpdatedAt = OMITTED,
 ) -> str:
     # Preserve the sentinel semantics: only forward ``verified`` when the
     # client actually supplied it (so omission != reset-to-null). trust_score
@@ -383,13 +392,18 @@ def kb_update(
             topic=topic,
             verified=verified,
             trust_score=trust_score,
+            expected_updated_at=expected_updated_at,
         )
     )
 
 
 @mcp.tool(description="Delete existing KB entry from database")
-def kb_delete(kb_id: str, confirm: bool = False) -> str:
-    return _json(_srv.handle_kb_delete(kb_id=kb_id, confirm=confirm))
+def kb_delete(
+    kb_id: str, confirm: bool = False, expected_updated_at: _ExpectedUpdatedAt = OMITTED
+) -> str:
+    return _json(
+        _srv.handle_kb_delete(kb_id=kb_id, confirm=confirm, expected_updated_at=expected_updated_at)
+    )
 
 
 # --- Investigations (5) ----------------------------------------------------

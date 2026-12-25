@@ -31,6 +31,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Optional, Union
 
@@ -1182,6 +1183,14 @@ _CORE_SQLITE_STATEMENTS: tuple[str, ...] = (
 )
 
 
+def sqlite_timestamp(value: datetime) -> str:
+    """Format an aware datetime the way SQLite rows store it: UTC, ``Z`` suffix.
+
+    Whole seconds have no fraction, matching the schema's strftime() defaults.
+    """
+    return value.astimezone(UTC).replace(tzinfo=None).isoformat() + "Z"
+
+
 def _sqlite_map_table(name: str) -> str:
     """Map Supabase-style 'schema.table' to SQLite flat name 'schema_table'."""
     return name.replace(".", "_")
@@ -1535,45 +1544,38 @@ class SqliteTableQuery:
         if not self._data:
             return QueryResult(data=[], error="No data to update")
 
-        # Always refresh updated_at for tables that have it
-        data_with_ts = dict(self._data)
-        data_with_ts["updated_at"] = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+        # Always refresh updated_at for tables that have it. Microseconds, not
+        # whole seconds: two writes in the same second must not share a value,
+        # or a compare-and-swap on updated_at would miss the first of them.
+        written = {
+            col: int(val) if isinstance(val, bool) else _sqlite_serialize_value(val)
+            for col, val in self._data.items()
+        }
+        written["updated_at"] = sqlite_timestamp(datetime.now(UTC))
 
-        set_parts: list[str] = []
-        set_values: list[Any] = []
-        for col, val in data_with_ts.items():
-            if col == "updated_at":
-                # Embed the SQLite datetime expression directly (not a param)
-                set_parts.append(f"{col} = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')")
-            else:
-                set_parts.append(f"{col} = ?")
-                set_values.append(_sqlite_serialize_value(val))
-
+        set_clause = ", ".join(f"{col} = ?" for col in written)
         where_clause, where_values = self._build_where_clause()
 
-        # Fetch matching rows before update so we can return them
-        pre_sql = f"SELECT rowid, * FROM {self._table}{where_clause}"
-        pre_cursor = conn.execute(pre_sql, where_values)
-        pre_col_names = [d[0] for d in pre_cursor.description]
-        pre_rows = [dict(zip(pre_col_names, r)) for r in pre_cursor.fetchall()]
-        rowids = [r["rowid"] for r in pre_rows]
+        pre_rows = self._fetch_rows(
+            conn, f"SELECT * FROM {self._table}{where_clause}", where_values
+        )
+        if not pre_rows:
+            return QueryResult(data=[])
 
-        if rowids:
-            update_sql = f"UPDATE {self._table} SET {', '.join(set_parts)}{where_clause}"
-            conn.execute(update_sql, set_values + where_values)
-            conn.commit()
+        cursor = conn.execute(
+            f"UPDATE {self._table} SET {set_clause}{where_clause}",
+            [*written.values(), *where_values],
+        )
+        conn.commit()
+        # rowcount, not pre_rows, says whether the UPDATE matched: another
+        # connection may have changed the row since the SELECT.
+        if cursor.rowcount == 0:
+            return QueryResult(data=[])
 
-            # Re-fetch updated rows
-            placeholders = ", ".join(["?"] * len(rowids))
-            data = self._fetch_rows(
-                conn,
-                f"SELECT * FROM {self._table} WHERE rowid IN ({placeholders})",
-                rowids,
-            )
-        else:
-            data = []
-
-        return QueryResult(data=data)
+        # Return what this UPDATE wrote. Re-reading could return a later
+        # writer's row. (RETURNING would do, but needs SQLite >= 3.35.)
+        changes = _sqlite_deserialize_row(written)
+        return QueryResult(data=[{**row, **changes} for row in pre_rows])
 
     def _execute_delete(self, conn) -> QueryResult:
         where_clause, where_values = self._build_where_clause()
@@ -1585,10 +1587,11 @@ class SqliteTableQuery:
             where_values,
         )
 
-        conn.execute(f"DELETE FROM {self._table}{where_clause}", where_values)
+        cursor = conn.execute(f"DELETE FROM {self._table}{where_clause}", where_values)
         conn.commit()
 
-        return QueryResult(data=pre_data)
+        # Another connection may have changed the rows since the SELECT.
+        return QueryResult(data=pre_data if cursor.rowcount else [])
 
 
 class SqliteClient:

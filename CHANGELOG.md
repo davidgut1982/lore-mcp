@@ -5,6 +5,12 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Added
+- `kb_update` and `kb_delete` accept an optional `expected_updated_at`. The write
+  happens only if the entry still has that `updated_at`, checked in the statement's
+  WHERE clause; otherwise nothing is written and the error `conflict` returns
+  `current_updated_at`. Omitting it keeps the previous behaviour; `null` or an
+  empty string is `invalid_input`. No migration.
+- `kb_add` returns the new entry's `updated_at`, usable as `expected_updated_at`.
 - `scripts/kb` reads `LORE_API_KEY` from `/etc/lore/api.env` (or
   `LORE_API_ENV_FILE`) when no key is in the environment. The file is parsed,
   never sourced, and its key is only sent to the default URLs or the
@@ -19,6 +25,9 @@ All notable changes to this project are documented here.
   Not supported on the Supabase backend (returns an error).
 
 ### Changed
+- SQLite backend: `updated_at` is written with microseconds
+  (`2026-01-02T03:04:05.123456Z`) instead of whole seconds, so that two updates
+  in the same second are distinguishable. Existing values stay valid.
 - **MCP Python SDK 2.x and FastMCP 4.x** (issue #51): dependencies move from
   `mcp>=1.26.0,<2` / `fastmcp>=3.3.1,<4` to `mcp>=2.3.0,<3` / `fastmcp>=4.2.8,<5`
   (uv.lock: mcp 2.3.0, fastmcp 4.2.8). No client-visible change on `/mcp` and

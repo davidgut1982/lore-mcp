@@ -330,8 +330,8 @@ Lore runs on the MCP Python SDK 2.x (`mcp>=2.3,<3`) and FastMCP 4.x
 | `kb_get` | Fetch full entry by ID. |
 | `kb_get_batch` | Fetch multiple entries by ID in a single call (re-keyed by `kb_id`). |
 | `kb_list` | List entries, filter by topic. |
-| `kb_update` | Update content, tags, or set `verified` flag. |
-| `kb_delete` | Delete entry (requires `confirm=true`). |
+| `kb_update` | Update content, tags, or set `verified` flag. Pass `expected_updated_at` for a conditional update. |
+| `kb_delete` | Delete entry (requires `confirm=true`). Also accepts `expected_updated_at`. |
 | `kb_backfill_embeddings` | Generate embeddings for existing entries (idempotent). |
 | `kb_embedding_status` | Report embedding coverage across the KB. |
 

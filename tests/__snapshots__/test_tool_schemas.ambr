@@ -952,6 +952,10 @@
           'default': False,
           'type': 'boolean',
         }),
+        'expected_updated_at': dict({
+          'description': "Optional. The entry's updated_at as returned by kb_get or kb_add. The write happens only if the entry still has this updated_at; otherwise nothing is written and the error 'conflict' returns current_updated_at. Omit to write unconditionally; null or an empty string is rejected.",
+          'type': 'string',
+        }),
         'kb_id': dict({
           'type': 'string',
         }),
@@ -1455,7 +1459,7 @@
 # ---
 # name: test_tool_schema_snapshot[kb_update]
   dict({
-    'description': 'Update existing KB entry content, title, topic, tags, verified state, and trust_score',
+    'description': "Update existing KB entry content, title, topic, tags, verified state, and trust_score. Pass expected_updated_at to avoid overwriting another writer's change.",
     'inputSchema': dict({
       'additionalProperties': False,
       'properties': dict({
@@ -1469,6 +1473,10 @@
             }),
           ]),
           'default': None,
+        }),
+        'expected_updated_at': dict({
+          'description': "Optional. The entry's updated_at as returned by kb_get or kb_add. The write happens only if the entry still has this updated_at; otherwise nothing is written and the error 'conflict' returns current_updated_at. Omit to write unconditionally; null or an empty string is rejected.",
+          'type': 'string',
         }),
         'kb_id': dict({
           'type': 'string',

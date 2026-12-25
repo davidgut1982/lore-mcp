@@ -15,6 +15,11 @@ def current_env() -> str:
     return os.getenv("LORE_ENV", "production").strip().lower()
 
 
+# Default of tool parameters where an omitted argument and an explicit null mean
+# different things. Compare with ``is``.
+OMITTED: Any = object()
+
+
 class ResponseEnvelope:
     """Standard response envelope for all tools."""
 
@@ -55,6 +60,9 @@ class ErrorCodes:
     # callers may use either interchangeably without ambiguous responses.
     INVALID_ARGUMENT = INVALID_INPUT
     NOT_FOUND = "not_found"
+    # Emitted by kb_update / kb_delete when expected_updated_at no longer matches
+    # the stored entry. Nothing was written; data carries current_updated_at.
+    CONFLICT = "conflict"
     IO_ERROR = "io_error"
     POLICY_VIOLATION = "policy_violation"
     UNIT_NOT_ALLOWED = "unit_not_allowed"
